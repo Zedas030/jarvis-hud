@@ -759,11 +759,11 @@ class StopTalking(Base):
 
     def test_bare_stop_words_hush_silently(self):
         for text in ("Stop", "Stop.", "Stop!", "Jarvis, stop", "Be quiet", "Shut up", "Quiet please",
-                     "Okay, that's enough", "Stop it", "Psst"):
+                     "Okay, that's enough", "Stop it", "Psst", "Stop the output.", "Output stop"):
             r = route(text)
             self.assertEqual((r["kind"], r.get("handler")), ("local", "stop_talk"), (text, r))
             self.assertTrue(r["silent"], text)
-        self.assertEqual(len(self.hushed), 10)
+        self.assertEqual(len(self.hushed), 12)
 
     def test_stop_with_a_topic_is_no_hush(self):
         for text in ("Stop the music", "Stop the timer", "Stop blinking", "When does the rain stop?"):
@@ -781,7 +781,8 @@ class MusicIsNotAnnounced(Base):
         self.patches = [unittest.mock.patch.object(speakers, "rooms", return_value=["Living Room", "Bedroom"]),
                         unittest.mock.patch.object(jarvis_mcp, "_music",
                                                    side_effect=lambda a: self.music.append(a) or (
-                                                       self.room_reply if a.get("action") == "transfer" else "Done: play."))]
+                                                       self.room_reply if a.get("action") in ("transfer", "on")
+                                                       else "Done: play."))]
         for p in self.patches:
             p.start()
 
@@ -806,9 +807,32 @@ class MusicIsNotAnnounced(Base):
     def test_other_answers_are_spoken(self):
         self.assertFalse(route("Is the light in the living room on?")["silent"])
 
+    def test_claude_starting_the_music_is_silent_too(self):
+        # 2026-11-27: "Musician." went to Claude, it started the liked songs and announced them
+        from router import music_heard
+        for text in ("Your liked songs are now playing in the living room.", "Your liked songs are playing.",
+                     "Your liked songs keep playing.", "The music is already playing in the living room.",
+                     "Daft Punk is now playing in the bedroom.", "Done: next.", "Paused."):
+            self.assertTrue(music_heard("mcp__jarvis__music", text), text)
+        for text in ("Spotify did not start the liked songs.",
+                     "“Living room” cannot be reached, your liked songs are now playing in the bedroom.",
+                     "Which room should the music go to?", "Which artist should I play?",
+                     "I did not find “Xy” on Spotify, or it would not start.", ""):
+            self.assertFalse(music_heard("mcp__jarvis__music", text), text)
+        self.assertFalse(music_heard("mcp__jarvis__home_control", "Done."), "only the music tool")
+
     def test_room_and_louder_turns_it_up(self):
         route("Living room, louder.")
         self.assertEqual([a.get("action") for a in self.music], ["volume_up"])
+
+    def test_complaint_about_the_music_is_no_command(self):
+        # 2026-11-25: both were taken as "music off" and answered silently
+        for text in ("Please work on that, you can't turn the music off right now when I tell you.",
+                     "Cannot pause the music when I say nothing."):
+            route(text)
+        self.assertEqual(self.music, [])
+        route("Music off.")
+        self.assertEqual([a.get("action") for a in self.music], ["pause"])
 
 
 class MusicQuestions(Base):
@@ -841,7 +865,7 @@ class MusicQuestions(Base):
     def test_commands_still_local(self):
         self.assertEqual(route("Music on in the living room.")["kind"], "local")
         self.assertEqual(route("Can you turn the music down?")["kind"], "local")
-        self.assertEqual([a.get("action") for a in self.music], ["transfer", "volume_down"])
+        self.assertEqual([a.get("action") for a in self.music], ["on", "volume_down"])
 
 
 class ArtistSongs(Base):
@@ -863,19 +887,142 @@ class ArtistSongs(Base):
 
     def test_plays_the_artist_locally(self):
         for text in ("Play all songs by Linkin Park in the living room.", "Jarvis, play some music by Linkin Park",
-                     "Play songs by the Beatles in the bedroom", "Can you play songs by AnnenMayKantereit"):
+                     "Play songs by the Beatles in the bedroom", "Can you play songs by AnnenMayKantereit",
+                     "Music by Seeed.", "Put some music by Queen on"):
             r = route(text)
             self.assertEqual(r.get("handler"), "artist", text)
             self.assertTrue(r["silent"], text)
         self.assertEqual([(a["action"], a["query"], a["room"]) for a in self.music],
                          [("artist", "linkin park", "Living Room"), ("artist", "linkin park", ""),
-                          ("artist", "the beatles", "Bedroom"), ("artist", "annenmaykantereit", "")])
+                          ("artist", "the beatles", "Bedroom"), ("artist", "annenmaykantereit", ""),
+                          ("artist", "seeed", ""), ("artist", "queen", "")])
 
     def test_not_an_artist(self):
         for text in ("Play the music from the bedroom in the living room", "Play music from bedroom",
-                     "Which songs by Linkin Park do you know?", "Play songs by Linkin Park in the car"):
+                     "Which songs by Linkin Park do you know?", "Play songs by Linkin Park in the car",
+                     "Music from earlier back on", "Songs from Spotify", "Songs from the list",
+                     "Something from the shop", "What do you think of music by Queen?"):
             self.assertNotEqual(route(text).get("handler"), "artist", text)
         self.assertEqual([a for a in self.music if a.get("action") == "artist"], [])
+
+
+class MusicOnMeansLikedSongs(Base):
+    """2026-11-23: "Music on" only pressed play on whatever Spotify had last; the liked songs came only with
+    "liked songs on"."""
+    def setUp(self):
+        super().setUp()
+        import speakers
+        self.music = []
+        self.patches = [unittest.mock.patch.object(speakers, "rooms", return_value=["Living Room", "Bedroom"]),
+                        unittest.mock.patch.object(jarvis_mcp, "_music",
+                                                   side_effect=lambda a: self.music.append(a) or
+                                                   "Your liked songs are now playing in the Living Room.")]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        super().tearDown()
+
+    def test_music_on_starts_the_liked_songs(self):
+        cases = [("Music on", ""), ("Jarvis, music on.", ""), ("Put music on", ""), ("Turn the music on", ""),
+                 ("Turn on the music", ""), ("Play music", ""), ("Play some music in the living room", "Living Room"),
+                 ("Switch on the music", ""), ("Music on in the living room.", "Living Room"),
+                 ("Turn the music in the bedroom on", "Bedroom"), ("Can you put some music on?", "")]
+        for text, _ in cases:
+            r = route(text)
+            self.assertEqual(r["kind"], "local", (text, r))
+            self.assertTrue(r["silent"], (text, r))
+        self.assertEqual([(a["action"], a["room"]) for a in self.music], [("on", room) for _, room in cases])
+
+    def test_other_music_commands_stay(self):
+        for text, action in (("Music off", "pause"), ("Turn off the music", "pause"), ("Turn the music down", "volume_down"),
+                             ("Turn the music back on", "play"), ("Put the music on again", "play"),
+                             ("Keep playing the music", "play"), ("Next track", "next")):
+            self.music.clear()
+            route(text)
+            self.assertEqual([a["action"] for a in self.music], [action], text)
+
+    def test_his_words(self):
+        """2026-11-23: "tunes" is "music"; a word he teaches holds at once."""
+        for text in ("Tunes on", "Put some tunes on"):
+            self.assertEqual(route(text).get("handler"), "music", text)
+        self.assertIn("Remembered", self.local("Noodling means music", "teach_word"))
+        self.assertEqual(route("Noodling on in the bedroom").get("handler"), "music")
+        self.assertIn("Remembered", self.local("When I say tinkling, I mean music."))
+        self.assertEqual(route("Turn the tinkling on").get("handler"), "music")
+        self.assertIn("Remembered", self.local("By strumming I mean the music."))
+        self.assertEqual(route("Strumming on").get("handler"), "music")
+        self.assertEqual([(a["action"], a["room"]) for a in self.music],
+                         [("on", ""), ("on", ""), ("on", "Bedroom"), ("on", ""), ("on", "")])
+        self.assertIn("music", router.llm_route("Which tunes are on right now?")["groups"])
+        self.assertIn("Forgotten", self.local("Forget noodling"))
+        self.music.clear()
+        route("Noodling on")
+        self.assertEqual(self.music, [])
+
+    def test_no_word_to_learn(self):
+        for text in ("What is your name?", "My name means User", "That means no", "What does tunes mean?",
+                     "Forget that", "Forget my appointment tomorrow"):
+            self.assertNotEqual(route(text).get("handler"), "teach_word", text)
+        self.assertNotIn("words", learning.load())
+
+    def test_moving_and_questions_are_no_music_on(self):
+        for text in ("Music from the bedroom to the living room", "Play the music from the bedroom in the living room",
+                     "Is the music on?", "Why is the music on in the bedroom?", "Music on the Echo",
+                     "Don't play music"):
+            route(text)
+        self.assertEqual([a for a in self.music if a["action"] == "on"], [])
+
+
+class MusicOnInTheTool(unittest.TestCase):
+    """jarvis_mcp._music_on: the liked songs when nothing plays; what plays is not restarted."""
+    LIST = {"device_id": "dev", "device_name": "PC", "playing": True, "context": "spotify:playlist:p",
+            "track": "spotify:track:" + "T" * 22, "position_ms": 61000}
+
+    def run_on(self, room, playing=False, held=None, stream=None, state=LIST, liked_at=True):
+        import spotify
+        self.liked_at = unittest.mock.MagicMock(return_value=liked_at)
+        with unittest.mock.patch.object(spotify, "configured", return_value=True), \
+                unittest.mock.patch.object(spotify, "playing", return_value=(playing, "dev")), \
+                unittest.mock.patch.object(spotify, "playback", return_value=state), \
+                unittest.mock.patch.object(spotify, "play_liked_at", self.liked_at), \
+                unittest.mock.patch.object(spotify, "reload", return_value=True), \
+                unittest.mock.patch.dict(spotify._HELD, {"device": held}), \
+                unittest.mock.patch.object(jarvis_mcp, "_speaker_stream", return_value=stream), \
+                unittest.mock.patch.object(jarvis_mcp, "_music_liked", return_value="liked") as liked, \
+                unittest.mock.patch.object(jarvis_mcp, "_music_room", return_value="moved") as moved:
+            return jarvis_mcp._music({"action": "on", "room": room}), liked, moved
+
+    def test_one_song_without_a_list_gets_the_liked_songs_around_it(self):
+        """2026-11-27: HA brought the music back from the Sonos as one track; "music on" said "already playing" and
+        the music stopped after that song."""
+        single = dict(self.LIST, context="")
+        self.assertEqual(self.run_on("", playing=True, state=single)[0], "Your liked songs keep playing.")
+        track, pos, dev = self.liked_at.call_args.args
+        self.assertEqual((track, dev), (single["track"], "dev"))
+        self.assertGreaterEqual(pos, 61000)
+        self.assertEqual(self.run_on("", playing=True, state=single, liked_at=False)[0], "The music is already playing.")
+
+    def test_a_list_that_plays_is_left_alone(self):
+        self.assertEqual(self.run_on("", playing=True)[0], "The music is already playing.")
+        self.liked_at.assert_not_called()
+        self.run_on("", playing=True, state=dict(self.LIST, context="", playing=False))
+        self.liked_at.assert_not_called()
+
+    def test_nothing_plays_starts_the_liked_songs(self):
+        text, liked, _ = self.run_on("Living Room")
+        self.assertEqual(text, "liked")
+        liked.assert_called_once_with("Living Room")
+
+    def test_playing_music_plays_on_or_moves(self):
+        self.assertEqual(self.run_on("", playing=True)[0], "The music is already playing.")
+        self.assertEqual(self.run_on("", held="dev")[0], "The music is already playing.")   # paused by the wake word
+        text, liked, moved = self.run_on("Bedroom", stream=("media_player.x", "spotify:track:x", 0))
+        self.assertEqual(text, "moved")
+        moved.assert_called_once_with("Bedroom")
+        liked.assert_not_called()
 
 
 class LikedSongs(Base):

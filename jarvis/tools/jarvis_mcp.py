@@ -36,6 +36,8 @@ if os.path.exists(_env):   # calendar credentials etc. — read directly, never 
             os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 sys.path.insert(0, HERE)
 
+import pc_link  # noqa: E402 — after .env: it reads JARVIS_PC at import
+
 PERM_URL = os.environ.get("JARVIS_PERM_URL", "http://127.0.0.1:8720/api/permission/request")
 PERM_TOKEN = os.environ.get("JARVIS_PERM_TOKEN", "")
 PERM_TIMEOUT = int(os.environ.get("JARVIS_PERM_TIMEOUT", "75"))
@@ -131,7 +133,11 @@ TOOLS += [
     {
         "name": "home_control",
         "description": ("Control a Home Assistant device. `entity_id` must come from home_states. "
-                        "Lights, switches, fans, media players and scenes support their usual services. "
+                        "Lights, switches, fans, media players and scenes support their usual services, named without the domain "
+                        "(turn_on, turn_off, set_preset_mode ...). A fan (air purifier): turn_on with data "
+                        "{\"preset_mode\": \"auto\"} or {\"percentage\": 66}, set_preset_mode, set_percentage, turn_off. "
+                        "A socket that home_states marks as 'metering socket only' only measures power and is never "
+                        "switched: control the device named there instead. "
                         "A direct user request to turn a socket (`switch.*`) on or off is already authorization: "
                         "execute switch.turn_on/off immediately; do not ask or call approve. If the target is unclear, "
                         "ask which socket. Only room-level climate entities listed in config/home.json → climate_groups can be controlled; "
@@ -183,7 +189,9 @@ TOOLS += [
     {
         "name": "mail_mark_read",
         "description": ("Mark unread inbox mails as read (only the read flag, nothing is moved or deleted). "
-                        "`search`: substring of sender or subject (as mail_inbox showed it), or `all`=true for every "
+                        "`search`: substring of sender or subject (as mail_inbox showed it); several senders at once "
+                        "separated by | in ONE call (\"Example Shop|Example Bank|Newsletter\"), never one call per sender — every "
+                        "call logs into each mailbox again. Or `all`=true for every "
                         "unread mail. With `all` and more than 15 mails nothing is marked at first: the tool returns "
                         "the list, you tell the user which ones look important, and only after his go call again "
                         "with `reviewed`=true. `unread`=true does the opposite: marks matching read mails as unread "
@@ -228,7 +236,9 @@ TOOLS += [
                         "music moves to that room's speaker and plays on there — 'move the music from the bedroom to "
                         "the living room', 'put the music on in the living room'; without `room`: the room the presence "
                         "sensors see the user in, 'bring the music to me'), or liked (the user's liked songs, "
-                        "'my favourites', 'my playlist', as a whole list; optional `room`), or artist (all songs of the artist "
+                        "'my favourites', 'my playlist', as a whole list; optional `room`), or on (plain 'music on', "
+                        "'play music', 'put music on in the living room': starts the liked songs, optional `room`; what "
+                        "already plays keeps playing or moves to `room`), or artist (all songs of the artist "
                         "in `query`, 'play all songs by Linkin Park' — plays right away, never tell him to do it "
                         "himself; optional `room`). Starts Spotify first if it is not "
                         "running. Music in a room always goes through this tool, never as an Alexa command to an "
@@ -258,6 +268,15 @@ TOOLS += [
                         "counts back from today; sleep of a day is the night that ended that morning. "
                         "Read-only, no confirmation needed."),
         "inputSchema": {"type": "object", "properties": {"days": {"type": "integer"}}},
+    },
+    {
+        "name": "health_history",
+        "description": ("The user's health over months, from the days Jarvis has kept since he started (never deleted): "
+                        "one line per month (sleep, sleep score, deep sleep, resting heart rate, HRV, steps, stress, body "
+                        "battery), the trend of the last 30 days against the 90 before, and patterns over all data "
+                        "with their counts. `months` (default 12). Use it for 'since the summer', 'compared with "
+                        "last month', 'what stands out to you'. Read-only, no confirmation needed."),
+        "inputSchema": {"type": "object", "properties": {"months": {"type": "integer"}}},
     },
 ]
 
@@ -359,6 +378,15 @@ TOOLS += [
     {
         "name": "routine_delete",
         "description": "Delete a routine by `name`.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+    },
+    {
+        "name": "routine_run",
+        "description": (
+            "Run one of the user's saved routines by `name` (see routine_list), exactly as if he had said its "
+            "trigger, and say its answer. Use it whenever he asks for a routine (\"Start the good night routine\", "
+            "a misheard \"good knight routing\" you read as that) - never rebuild a routine's steps yourself with "
+            "home_control: the saved one switches other devices than you would guess."),
         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
     },
 ]
@@ -467,6 +495,20 @@ TOOLS += [
 ]
 
 TOOLS += [
+    {
+        "name": "learn_word",
+        "description": ("Teach the local router one of the user's own words, so next time it understands without you. "
+                        "Call it once, quietly, when you understood a request only because a word was his paraphrase "
+                        "of the plain word Jarvis' rules use — 'tunes' for 'music', 'favourite tracks' for "
+                        "'liked songs', 'bedroom light' for a lamp/socket whose name is different "
+                        "(then `means` = the device's name as Home Assistant calls it). `heard`: his word, 1–3 "
+                        "words; `means`: the plain word, 1–3 words. Not for names of people, facts or preferences "
+                        "(memory_save). It holds from the second time the same pair comes; said = true only when "
+                        "he himself just said that X means Y — then it holds at once."),
+        "inputSchema": {"type": "object", "properties": {"heard": {"type": "string"}, "means": {"type": "string"},
+                                                         "said": {"type": "boolean"}},
+                        "required": ["heard", "means"]},
+    },
     {
         "name": "skill_list",
         "description": "What the router has learned: active rules (with version) and drafts waiting for approval.",
@@ -896,22 +938,23 @@ TOOLS += [
 # request and passes them in JARVIS_TOOL_GROUPS, so a question about the weather
 # does not carry the definitions of mail, NAS and calendar tools along.
 GROUPS = {
-    "memory": {"memory_search", "memory_read", "memory_save"},
+    "memory": {"memory_search", "memory_read", "memory_save", "learn_word"},
     "web": {"web_fetch", "open_website"},
     "calendar": {"calendar_events", "calendar_add", "mail_events_scan", "mail_events_add", "mail_events_undo"},
-    "home": {"home_states", "home_control", "home_check", "energy_coach", "energy_device_usage", "power_costs", "announce", "tv_control"},
+    "home": {"home_states", "home_control", "home_check", "energy_coach", "energy_device_usage", "power_costs", "announce", "tv_control",
+             "routine_run"},
     "weather": {"weather", "weather_alerts"},
     "music": {"music"},
     "systems": {"pi_status", "pi_run", "nas_status", "network_devices", "pc_status", "net_diagnose", "backup_status",
                 "resource_status", "forecast_status", "maintenance_status"},
-    "health": {"garmin_health", "health_log", "memory_timeline"},
+    "health": {"garmin_health", "health_history", "health_log", "memory_timeline"},
     "episodes": {"memory_timeline"},
     "paperless": {"paperless_search", "paperless_read"},
     "unifi": {"unifi_status"},
     "media": {"media_recent", "media_search", "media_play"},
     "timers": {"reminder_add", "reminder_list", "reminder_cancel"},
     "lists": {"list_read", "list_add", "list_remove"},
-    "routines": {"routine_list", "routine_save", "routine_delete", "home_states"},
+    "routines": {"routine_list", "routine_save", "routine_delete", "routine_run", "home_states"},
     "proposals": {"proposal_list", "proposal_accept", "proposal_decline", "rule_remove", "skill_list", "skill_undo"},
     "memory_admin": {"memory_overview", "memory_why", "memory_forget", "memory_export", "memory_save", "memory_search",
                      "memory_review", "memory_timeline"},
@@ -932,6 +975,39 @@ GROUPS = {
     "homelab": {"homelab_status", "outage_impact", "pi_reports", "metrics_query", "pihole_status", "homelab_report", "security_findings",
                 "security_accept", "security_scan", "maintenance_status"},
 }
+# Jarvis on the server: Claude's built-in shell is the server's. Commands meant for the user's
+# Windows PC (start a program, look something up there) go through the PC agent instead.
+TOOLS += [
+    {
+        "name": "pc_command",
+        "description": ("Run one PowerShell command on the user's Windows PC (through the PC agent) — for programs, "
+                        "files and settings on the machine he sits at. Always with a confirmation card; say first in "
+                        "one sentence what and why. `description`: plain English, it is the card's headline."),
+        "inputSchema": {"type": "object", "properties": {"command": {"type": "string"},
+                                                         "description": {"type": "string"}},
+                        "required": ["command"]},
+    },
+]
+GROUPS["pc"] = {"pc_command"}
+
+
+@pc_link.on_pc("mcp.pc_command", offline="The PC is off, Sir — the command was not run.", timeout=130)
+def _pc_command(command, timeout=120):
+    command = (command or "").strip()
+    if not command:
+        return "No command given."
+    if not hostos.IS_WIN:
+        return "No Windows PC: pc_command only exists with the PC agent."
+    try:
+        p = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, **hostos.QUIET)
+    except subprocess.TimeoutExpired:
+        return f"Cancelled: the command ran longer than {timeout} s."
+    out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
+    return (f"Exit code {p.returncode}." if p.returncode else "Done.") + (f"\n{out[-2000:]}" if out else "")
+
+
 ACTIVE_GROUPS = [g.strip() for g in os.environ.get("JARVIS_TOOL_GROUPS", "").split(",") if g.strip()]
 # Hard cap per tool result — results are sent again with every later API call of the turn.
 MAX_RESULT = int(os.environ.get("JARVIS_TOOL_RESULT_MAX", "2500"))
@@ -1075,10 +1151,21 @@ MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1,
               "volume_up": 0xAF, "volume_down": 0xAE, "mute": 0xAD}
 
 
+@pc_link.on_pc("mcp.spotify_running", offline=True)
 def _spotify_running():
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Spotify.exe", "/NH"], capture_output=True,
                          text=True, **hostos.QUIET)
     return "Spotify.exe" in out.stdout
+
+
+@pc_link.on_pc("mcp.media_key", offline=False)
+def _media_key(action, times=1):
+    """Press a media key on the PC — it reaches whatever player is active there."""
+    import ctypes
+    for _ in range(times):
+        ctypes.windll.user32.keybd_event(MEDIA_KEYS[action], 0, 1, 0)   # KEYEVENTF_EXTENDEDKEY
+        ctypes.windll.user32.keybd_event(MEDIA_KEYS[action], 0, 3, 0)   # ... | KEYUP
+    return True
 
 
 MUSIC_ROOM_TRIES = int(os.environ.get("JARVIS_MUSIC_ROOM_TRIES", "3") or 3)       # attempts before the fallback speaker
@@ -1186,6 +1273,64 @@ def _music_liked(room):
     return stand_in + f"Your liked songs are now playing in the {where}."
 
 
+def _music_on(room):
+    """"Music on": the liked songs, in `room` (else where the user is). Before 2026-11-23 it only pressed play on
+    whatever Spotify had last, and the liked songs came only with "my liked songs". What already plays (or is
+    held by the wake word) is not restarted: with a room it moves there, without one it plays on."""
+    import spotify
+    try:
+        busy = spotify.configured() and (spotify._HELD["device"] is not None or spotify.playing()[0])
+    except Exception:  # noqa: BLE001 — Spotify unreachable: the liked songs say why
+        busy = False
+    if not busy:
+        busy = bool(_speaker_stream())            # a Sonos streaming its own track (wake-up music)
+    if busy:
+        if room:
+            return _music_room(room)
+        if _liked_around():
+            return "Your liked songs keep playing."
+        _nudge_soundbar()
+        return "The music is already playing."
+    return _music_liked(room)
+
+
+def _liked_around():
+    """Spotify plays one song without a list (HA brought it back from the bedroom Sonos as that track alone):
+    "music on" then means the liked songs from this song on, same second. Before 2026-11-27 it said "already
+    playing" and the music stopped after the song. -> True when Spotify took the list."""
+    import spotify
+    try:
+        st = spotify.playback()
+        if not st or not st.get("playing") or st.get("context") or not str(st.get("track") or "").startswith("spotify:track:"):
+            return False
+        t0 = time.time()
+        try:
+            import soundbar
+            if soundbar.is_spotify_name(st.get("device_name")):
+                soundbar.unstick(soundbar.snapshot().get("volume"))   # the bar may be silent after Jarvis spoke
+        except Exception:  # noqa: BLE001
+            pass
+        pos = int(st.get("position_ms") or 0) + int((time.time() - t0) * 1000)   # the song ran on meanwhile
+        return spotify.play_liked_at(st["track"], pos, st.get("device_id"))
+    except Exception:  # noqa: BLE001 — Spotify unreachable: the old answer stands
+        return False
+
+
+def _nudge_soundbar():
+    """Spotify says it plays on the living-room soundbar, but the bar can be silent (its own player took over
+    while Jarvis spoke; 2026-11-26 "music on" four times "already playing" and nothing was heard). A fresh load of
+    the same song at the same second makes it play; on a bar that plays already it costs a short blip."""
+    import spotify
+    try:
+        import soundbar
+        st = spotify.playback()
+        if st and soundbar.is_spotify_name(st.get("device_name")):
+            soundbar.unstick(soundbar.snapshot().get("volume"))   # the load alone stayed silent (14:25)
+            spotify.reload(st)
+    except Exception:  # noqa: BLE001 — nothing to nudge, or Spotify unreachable: the answer stands
+        pass
+
+
 def _music_artist(artist, room):
     """All songs of an artist, in `room` (else where the user is, else where Spotify plays). Before 2026-11-19
     Jarvis could only open Spotify's search and said he had to start it himself."""
@@ -1244,6 +1389,95 @@ def _pause_speaker(src):
         pass
 
 
+SPEAKER_ACTIONS = ("play", "pause", "play_pause", "next", "previous", "volume_up", "volume_down")
+SPEAKER_VOLUME_STEP = float(os.environ.get("JARVIS_SPEAKER_VOLUME_STEP", "0.1") or 0.1)   # "louder"/"quieter" on a Sonos
+
+
+def _own_stream(state):
+    """A room speaker playing on its own: a Sonos queue, radio, a song asked of Alexa. A Spotify Connect session
+    on it ("x-sonos-vli:…", source "Spotify Connect") belongs to Spotify and goes through its API."""
+    a = state.get("attributes") or {}
+    return not (str(a.get("media_content_id") or "").startswith("x-sonos-vli") or a.get("source") == "Spotify Connect")
+
+
+def _speaker_states():
+    """[(HA player, state)] of the rooms' players, the room the user is in first. Raises when HA does not answer."""
+    import speakers
+    import whereabouts
+    try:
+        here = speakers.spotify_device(whereabouts.room() or "")[2]
+    except Exception:  # noqa: BLE001 — no presence: any order
+        here = ""
+    players = [p for p in (speakers._cfg()[0].get(r, {}).get("player") for r in speakers.rooms()) if p]
+    players.sort(key=lambda p: p != here)
+    return [(p, _ha(f"/api/states/{p}") or {}) for p in players], here
+
+
+def _speaker_volume(player, state, up):
+    """One step louder or quieter on a room speaker. While the wake word holds it down (listen_duck), the volume it
+    goes back to is changed instead — else the restore would undo the step."""
+    try:
+        import listen_duck
+        held = listen_duck._STATE["players"]
+    except Exception:  # noqa: BLE001 — another process (MCP child) or no duck: set it directly
+        held = {}
+    base = held.get(player)
+    if base is None:
+        base = (state.get("attributes") or {}).get("volume_level")
+    if base is None:
+        return False
+    new = round(max(0.0, min(1.0, float(base) + (SPEAKER_VOLUME_STEP if up else -SPEAKER_VOLUME_STEP))), 2)
+    if player in held:
+        held[player] = new
+    else:
+        _ha("/api/services/media_player/volume_set", {"entity_id": player, "volume_level": new})
+    return True
+
+
+def _speaker_control(action):
+    """Pause, skip or turn a room speaker that plays its own queue. Since 2026-11-19 music that moves into the
+    bedroom is such a Sonos queue (HA "music follows me"); Spotify's API sees nothing playing, so before
+    2026-11-25 "music off" in bed answered "Paused" while the Sonos played on — three times in a row.
+    -> "Done: …" or None when no such speaker is concerned (then Spotify and the media keys as before)."""
+    try:
+        states, here = _speaker_states()
+    except Exception:  # noqa: BLE001 — HA down: Spotify decides alone
+        return None
+    playing = [(p, s) for p, s in states if s.get("state") == "playing" and _own_stream(s)]
+    if action == "play_pause":
+        action = "pause" if playing else "play"
+    try:
+        if action == "play":
+            if playing:
+                return "Done: play."
+            import spotify
+            if spotify.configured() and spotify.playing()[0]:
+                return None
+            # "resume the music" after "music off" in bed: the paused Sonos queue of the room he is in, not Spotify's
+            # last device (that is the soundbar the music left)
+            paused = [p for p, s in states if p == here and s.get("state") == "paused" and _own_stream(s)
+                      and (s.get("attributes") or {}).get("media_content_id")]
+            if not paused:
+                return None
+            _ha("/api/services/media_player/media_play", {"entity_id": paused[0]})
+            return "Done: play."
+        if not playing:
+            return None
+        if action == "pause":
+            for p, _s in playing:
+                _ha("/api/services/media_player/media_pause", {"entity_id": p})
+            return "Done: pause."
+        player, state = playing[0]
+        if action in ("next", "previous"):
+            _ha(f"/api/services/media_player/media_{action}_track", {"entity_id": player})
+            return f"Done: {action}."
+        if action in ("volume_up", "volume_down"):
+            return f"Done: {action}." if _speaker_volume(player, state, action == "volume_up") else None
+    except Exception as e:  # noqa: BLE001 — the speaker did not take it: say so instead of a false "Paused"
+        return f"The speaker did not accept the command ({str(e)[:80]})."
+    return None
+
+
 def _music_room_ha(player):
     """The way round Spotify Connect: the Sonos gets the playlist (else the track) through Home Assistant and
     plays it itself, the old device is paused. The position in the playlist is lost — Sonos starts it anew."""
@@ -1262,7 +1496,7 @@ def _music_room_ha(player):
 
 
 def _music(args):
-    import ctypes
+    import pc
     import time
     import urllib.parse
     action = (args.get("action") or "").strip().lower()
@@ -1270,16 +1504,27 @@ def _music(args):
         q = (args.get("query") or "").strip()
         if not q:
             return "What should I search for?"
-        hostos.open_target("spotify:search:" + urllib.parse.quote(q))
+        try:
+            pc.launch("spotify:search:" + urllib.parse.quote(q))
+        except pc_link.Offline:
+            return pc.PC_OFF + " That is where I show the Spotify search."
         return f"Spotify shows the search for “{q}”."
     import spotify
     room = " ".join(str(args.get("room") or "").split())
     if action in ("liked", "favorites", "favourites", "liked_songs"):
         return _music_liked(room)
+    if action in ("on", "music_on"):
+        return _music_on(room)
     if action == "artist":
         return _music_artist(args.get("query"), room)
     if action in ("transfer", "move", "room") or (room and action in ("play", "play_pause")):
         return _music_room(room)
+    if action in SPEAKER_ACTIONS:
+        done = _speaker_control(action)      # a Sonos playing its own queue: Spotify's API does not see it
+        if done:
+            return done
+    if action in ("volume_up", "volume_down") and spotify.step_volume(action == "volume_up") is not None:
+        return f"Done: {action}."
     if action in ("play", "pause", "play_pause", "next", "previous"):
         if spotify.control(action):
             return f"Done: {action}."
@@ -1287,14 +1532,24 @@ def _music(args):
         action = "play_pause" if action in ("play", "pause") else action
     if action not in MEDIA_KEYS:
         return f"Unknown action. Possible: play, pause, {', '.join(MEDIA_KEYS)}, search."
-    if action == "play_pause" and not _spotify_running():
-        hostos.open_target("spotify:")
-        time.sleep(4)   # let the app come up before it gets the key
-    times = 5 if action.startswith("volume") else 1   # one key press is only ~2 %
-    for _ in range(times):
-        ctypes.windll.user32.keybd_event(MEDIA_KEYS[action], 0, 1, 0)   # KEYEVENTF_EXTENDEDKEY
-        ctypes.windll.user32.keybd_event(MEDIA_KEYS[action], 0, 3, 0)   # ... | KEYUP
+    try:
+        if action == "play_pause" and not _spotify_running():
+            pc.launch("spotify:")
+            time.sleep(4)   # let the app come up before it gets the key
+        times = 5 if action.startswith("volume") else 1   # one key press is only ~2 %
+        if not _media_key(action, times):
+            return _keys_off(action)
+    except pc_link.Offline:
+        return _keys_off(action)
     return f"Done: {action}."
+
+
+def _keys_off(action):
+    import pc
+    # the room speakers and Spotify were asked first: with the PC off as well, nothing is playing
+    if action.startswith("volume"):
+        return "No music is playing that I could turn up or down, Sir."
+    return pc.PC_OFF + " The media keys belong to it."
 
 
 MAIL_HOST = os.environ.get("MAIL_IMAP_HOST", "").strip()
@@ -1468,12 +1723,20 @@ def _mail_search(args):
     return (head + "\n".join(lines))[:6000]
 
 
+# someone is waiting at the speaker: a mailbox that hangs gets cut off sooner than in the background
+MAIL_MARK_TIMEOUT = float(os.environ.get("JARVIS_MAIL_MARK_TIMEOUT", "12"))
+
+
 def _mail_mark(args):
     import datetime as dt
     import mailboxes
     if not mailboxes.configured():
         return _mail({})
-    q = (args.get("search") or "").strip().lower()
+    q = args.get("search") or ""
+    # several senders in one call: one login per mailbox instead of one per sender (web.de drops
+    # the connection after a burst of logins, 2026-11-23: 20 s hang on the fourth call)
+    terms = [t.strip().lower() for t in (q if isinstance(q, list) else str(q).split("|")) if str(t).strip()]
+    q = "|".join(terms)
     unread = bool(args.get("unread"))
     last = bool(args.get("last_batch"))
     if not q and not args.get("all") and not last:
@@ -1496,12 +1759,12 @@ def _mail_mark(args):
             if unread:
                 uids = uids[-200:]          # only look at the newest read mails
         hit = [h for h in _mail_heads(box, uids, uid=True)
-               if last or not q or q in h[1].lower() or q in h[2].lower()]
+               if last or not terms or any(t in h[1].lower() or t in h[2].lower() for t in terms)]
         if unread and not last and not args.get("all"):
             hit = hit[-5:]              # "unread again" means the latest few, not the whole archive
         return acc, hit
 
-    found, errors = mailboxes.each(find, timeout=30)
+    found, errors = mailboxes.each(find, timeout=MAIL_MARK_TIMEOUT)
     note = f" Not reachable: {'; '.join(errors)}." if errors else ""
     total = sum(len(h) for _, h in found)
     if not total:
@@ -1523,7 +1786,7 @@ def _mail_mark(args):
             box.uid("STORE", b",".join(u for u, *_ in hits).decode(), "-FLAGS" if unread else "+FLAGS", "(\\Seen)")
         return acc, hits
 
-    done, errors2 = mailboxes.each(store, readonly=False, timeout=30)
+    done, errors2 = mailboxes.each(store, readonly=False, timeout=MAIL_MARK_TIMEOUT)
     note = f" Not reachable: {'; '.join(errors + errors2)}." if errors or errors2 else ""
     hit = [(acc, h) for acc, hits in done for h in hits]
     if not hit:
@@ -1683,6 +1946,29 @@ def _alexa_music_refused(eid, service, data):
             "and only falls back to the Echo.")
 
 
+def metering_only(eid=None):
+    """Sockets that only measure what a device draws (config/home.json → metering_only: socket → the device
+    to control instead). The user, 2026-11-22: "air purifier off" switched the metering socket off, the purifier
+    lost power and its connection. With `eid`: that socket's device, or "" when it may be switched."""
+    import jarvis_profile
+    table = jarvis_profile._load_home().get("metering_only") or {}
+    table = {str(k).strip(): str(v or "").strip() for k, v in table.items() if not str(k).startswith("_")} \
+        if isinstance(table, dict) else {}
+    return table if eid is None else table.get(str(eid).strip(), None if str(eid).strip() not in table else "")
+
+
+def metering_refusal(eid):
+    """The refusal for a socket that must never be switched, '' for everything else."""
+    table = metering_only()
+    if eid not in table:
+        return ""
+    device = table[eid]
+    return (f"Refused: {eid} is only a metering socket (it measures consumption) and is never switched."
+            + (f" Control the device itself instead: {device}"
+               + (" (fan.turn_on, fan.turn_off, set_preset_mode with preset_mode, set_percentage with percentage)."
+                  if device.startswith("fan.") else ".") if device else ""))
+
+
 def _home(name, args):
     if not HA_TOKEN:
         return ("Home Assistant not connected yet: HA_TOKEN is missing in .env (long-lived access token "
@@ -1691,6 +1977,7 @@ def _home(name, args):
         if name == "home_states":
             q = (args.get("search") or "").lower()
             rows = []
+            meters = metering_only()
             for s in _ha("/api/states"):
                 eid = s["entity_id"]
                 if eid.split(".")[0] not in HA_SHOWN or s["state"] in ("unavailable", "unknown"):
@@ -1708,6 +1995,9 @@ def _home(name, args):
                         detail += f", room {attrs['current_temperature']} °C"
                     if attrs.get("temperature") is not None:
                         detail += f", target {attrs['temperature']} °C"
+                if eid in meters:
+                    detail += (" — metering socket only, never switch it"
+                               + (f"; control the device through {meters[eid]}" if meters[eid] else ""))
                 rows.append((f"{label} ({eid}): {detail}".rstrip(), s))
             if q and len(rows) <= SINCE_ROWS:
                 # a few devices asked for: say since when, so "since when has the light been on?" has an answer
@@ -1723,6 +2013,22 @@ def _home(name, args):
             return "\n".join(sorted(r for r, _ in rows))[:6000] or "Nothing found."
         eid = (args.get("entity_id") or "").strip()
         domain, service = eid.split(".")[0], (args.get("service") or "").strip()
+        refused = metering_refusal(eid)
+        if refused:
+            return refused
+        # "fan.set_preset_mode" for fan.x is the same wish as "set_preset_mode" (refused as invalid on 2026-11-22)
+        if "." in service:
+            prefix, _, rest = service.partition(".")
+            if prefix != domain:
+                return f"Refused: the service {service} does not fit {eid}."
+            service = rest
+        if isinstance(args.get("data"), str):           # the model sometimes sends the object as JSON text
+            try:
+                args = dict(args, data=json.loads(args["data"] or "{}"))
+            except ValueError:
+                return "Refused: data is not a valid JSON object."
+        if args.get("data") is not None and not isinstance(args.get("data"), dict):
+            return "Refused: data must be an object."
         if domain == "climate":
             import jarvis_profile
             home = jarvis_profile._load_home()
@@ -1907,13 +2213,7 @@ PI_STATUS_CMD = (
 
 
 def _network_devices():
-    ps = ("Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.State -ne 'Unreachable' -and "
-          "$_.LinkLayerAddress -and $_.LinkLayerAddress -notmatch '^(00-00-00-00-00-00|FF-FF-FF-FF-FF-FF|01-00-5E)' } | "
-          "ForEach-Object { $n = try { [System.Net.Dns]::GetHostEntry($_.IPAddress).HostName } catch { '' }; "
-          "'{0,-16} {1,-18} {2}' -f $_.IPAddress, $_.LinkLayerAddress, $n }")
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
-                         timeout=60, **hostos.QUIET)
-    return (out.stdout.strip() or out.stderr.strip() or "No devices found.")[:4000]
+    return (hostos.neighbours() or "No devices found.")[:4000]
 
 
 def _pi_status():
@@ -2060,12 +2360,22 @@ def _open(url):
         url = "https://" + url if url and "://" not in url else ""
     if not url:
         return "Refused: only http(s) addresses."
+    try:
+        _open_on_pc(url)
+    except pc_link.Offline:
+        return "The PC is off, Sir — I would have opened the page there: " + url
+    return f"Opened: {url}"
+
+
+@pc_link.on_pc("mcp.open_url")
+def _open_on_pc(url):
+    """The page opens in the browser of the PC the user sits at (JARVIS_BROWSER there, else its default)."""
     if BROWSER and os.path.exists(BROWSER):
         subprocess.Popen([BROWSER, url], close_fds=True,
                          **hostos.DETACHED)
     else:
         hostos.open_target(url)      # system default browser
-    return f"Opened: {url}"
+    return True
 
 
 def _reply(mid, result=None, error=None):
@@ -2139,6 +2449,8 @@ def call_tool(name, args):
             text = lists.tool(name, args)
         except Exception as e:  # noqa: BLE001
             text = f"Lists error: {e}"
+    elif name == "routine_run":
+        text = _internal("routine_run", args)       # the router lives in the server process
     elif name in ("routine_list", "routine_save", "routine_delete"):
         try:
             import routines
@@ -2175,6 +2487,11 @@ def call_tool(name, args):
                     "script_run": lambda: desktop.script_run(args.get("name"))}[name]()
         except Exception as e:  # noqa: BLE001
             text = f"Windows error: {e}"
+    elif name == "pc_command":
+        try:
+            text = _pc_command(args.get("command") or "")
+        except Exception as e:  # noqa: BLE001 — pc_link.Failed: the PC did not answer in time
+            text = f"PC error: {e}"
     elif name in ("mail_draft", "day_prep", "research_save", "watch_add", "watch_list", "watch_remove",
                   "plan_create", "plan_list", "plan_check"):
         try:
@@ -2300,6 +2617,13 @@ def call_tool(name, args):
             text = context.describe(args.get("sources") or None)
         except Exception as e:  # noqa: BLE001
             text = f"Error: {e}"
+    elif name == "learn_word":
+        try:
+            import learning
+            _, text = learning.teach_word(args.get("heard"), args.get("means"),
+                                          how="said" if args.get("said") else "claude")
+        except Exception as e:  # noqa: BLE001
+            text = f"Error: {e}"
     elif name in ("skill_list", "skill_undo"):
         try:
             import skill_factory
@@ -2315,6 +2639,12 @@ def call_tool(name, args):
     elif name == "audit_today":
         import audit
         text = audit.today_summary(args.get("day") or None)
+    elif name == "health_history":
+        try:
+            import health_history
+            text = health_history.history_text(args.get("months") or 12)
+        except Exception as e:  # noqa: BLE001
+            text = f"Health history not readable: {e}"
     elif name == "health_log":
         try:
             import weekly_review

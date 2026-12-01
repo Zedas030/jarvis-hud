@@ -1,23 +1,33 @@
 """
-Learning from false wake-ups: a "stop" right after a satellite woke up, with nothing to stop (the user, 2026-11-22).
+Learning from false wake-ups: "Jarvis" said a second time right after a satellite woke up (the user, 2026-11-26).
 
-  "I always notice when it is set off, and then I say stop."
+  Until 2026-11-27 a bare "stop" counted as well (2026-11-22: "then I say stop"). Since then "stop" only
+  cancels, input or answer: "When I say stop, I simply want the input to be cancelled" — a wake-up
+  the user called himself and then thought better of is no mistake. Old "stop" lines stay in the log, unread.
 
 The satellites (Voice PE, ReSpeaker) detect "Jarvis" on the device (microWakeWord): no score and no audio of
 the moment itself ever reaches Home Assistant, only "the satellite is listening" and then what it heard after.
 So a wake-up is judged by what follows it:
 
-  stop      the whole request is a stop word ("stop", "stop it", "never mind") and Jarvis was saying nothing
-            that the wake-up could have stopped -> a confirmed false wake-up
+  again     "Jarvis" said a second time while the satellite listens (the user, 2026-11-26: "whenever I see it
+            turn blue, I say the name again and then it stops"). The firmware of both satellites stops the
+            run on a second wake word (voice_assistant.stop): Home Assistant goes from
+            "listening" straight back to "idle", no audio ever reaches Jarvis, and its pipeline run shows
+            stt-vad-start without stt-end -> confirmed. A request that is only the name ("Jarvis.") is the same.
+            The same jump with no speech at all is the firmware's 5-s timeout                -> silent, suspected
   silent    nobody said anything until the satellite gave up (5 s)        -> suspected
   ignored   words not meant for Jarvis (the model answered remote_ask.IGNORE) -> suspected
-  A "stop" that cut off an answer (satellite_quiet stopped something) is a real stop and is not recorded.
+  marked    afterwards, with the next request: "Jarvis, false alarm" / "That was a false trigger" (the user,
+            2026-11-23) — the wake-up before this one was false, whatever followed it -> confirmed
+  A "stop" ("stop it", "never mind") is never recorded: it cancels what was asked or what Jarvis says. Only
+  when the model found the words before it not meant for Jarvis (TV, then "Stop!") is it "ignored".
+  A second "Jarvis" that cut off an answer (satellite_quiet stopped something) is a real stop, not recorded.
   A microphone Jarvis opened himself for a question back (satellite_followup) was no wake-up at all.
 
 What is kept per false wake-up (JARVIS_WAKE_LEARN_LOG, one JSON line; never the words):
   time, satellite, room, the wake word sensitivity set in HA, what was playing (TV/music/PC sound), seconds
-  until the stop, and for "stop"/"silent" the audio as WAV in JARVIS_WAKE_LEARN_DIR:
-    *-after.wav    what the satellite heard after it woke (the room going on, then "stop")
+  until the stop, and for "again"/"silent"/"marked" the audio as WAV in JARVIS_WAKE_LEARN_DIR:
+    *-after.wav    what the satellite heard after it woke (the room going on, then "Jarvis")
     *-trigger.wav  the last seconds before the wake-up from the PC's microphone, when the satellite stands in
                    the PC's room — the sound that set it off, through another microphone
   Nothing is stored for "ignored" (it may be a conversation).
@@ -34,6 +44,7 @@ What is learned from it:
   JARVIS_WAKE_LEARN_PC_ROOM    living room — the room the PC's microphone hears (comma list; matched against the
                                satellite's area and its entity id, "_" counts as a space)
   JARVIS_WAKE_LEARN_KEEP       300 — newest clips kept
+  JARVIS_WAKE_LEARN_MARK_S     600 — how far back "false alarm" reaches for the wake-up it means
 """
 import json
 import os
@@ -55,6 +66,7 @@ PROPOSE_N = int(os.environ.get("JARVIS_WAKE_LEARN_PROPOSE", "3") or 0)
 PC_ROOMS = [w.strip().lower() for w in os.environ.get("JARVIS_WAKE_LEARN_PC_ROOM", "living room").replace("_", " ").split(",")
             if w.strip()]
 KEEP = int(os.environ.get("JARVIS_WAKE_LEARN_KEEP", "300"))
+MARK_S = float(os.environ.get("JARVIS_WAKE_LEARN_MARK_S", "600"))
 DAYS = 7
 RING_S = 6               # the PC microphone's last seconds, kept in memory only (voice_engine.Session.recent)
 OPENED_S = 8.0           # listening this soon after Jarvis opened the microphone himself is no wake-up
@@ -63,11 +75,16 @@ RATE = 16000
 LEVELS = ["Very sensitive", "Moderately sensitive", "Slightly sensitive"]
 LEVEL_TEXT = {"Very sensitive": "very sensitive", "Moderately sensitive": "medium", "Slightly sensitive": "slightly sensitive"}
 SENSITIVITY = re.compile(r"^select\.[a-z0-9_]+_wake_word_sensitivity$")
-KIND_TEXT = {"stop": "stop", "silent": "nothing said", "ignored": "not meant for me"}
+KIND_TEXT = {"stop": "stop", "again": "“Jarvis” again", "silent": "nothing said", "ignored": "not meant for me",
+             "marked": "reported afterwards", "voice": "somebody else's voice"}
+TIMEOUT_S = (4.6, 6.5)   # the firmware's no-speech stop (5 s after listening began), as Jarvis sees it
+NAME_ONLY = re.compile(r"^ (?:(?:hey|hi|hello|ok|okay|oh|ah|no|nope) )*(?:jarvis )+$")
+LAST_N = 3               # finished wake-ups kept in memory (with their audio) for a later "false alarm"
 
 _LOCK = threading.Lock()
 _PENDING = {}            # satellite -> the wake-up still waiting for what follows
 _OPENED = {}             # satellite -> when Jarvis opened its microphone himself
+_LAST = []               # finished wake-ups, oldest first: what a later "false alarm" can still point at
 
 
 # ── what the hooks report ─────────────────────────────────────
@@ -75,7 +92,7 @@ def opened(satellite, now=None):
     """satellite_followup: Jarvis opens this microphone himself, without a wake word."""
     with _LOCK:
         _OPENED[satellite] = time.time() if now is None else now
-        _PENDING.pop(satellite, None)
+        _done(_PENDING.pop(satellite, None))
 
 
 def woke(satellite, now=None):
@@ -85,13 +102,23 @@ def woke(satellite, now=None):
     now = time.time() if now is None else now
     with _LOCK:
         if now - _OPENED.get(satellite, 0.0) < OPENED_S:
-            _PENDING.pop(satellite, None)
+            _done(_PENDING.pop(satellite, None))
             return None
     p = {"satellite": satellite, "at": now, "stopped": None, "hush": threading.Event(), "pcm": b"",
          "heard_at": None, "ring": _safe(_pc_ring, b""), "context": _safe(lambda: _context(satellite), {})}
     with _LOCK:
+        _done(_PENDING.get(satellite))
         _PENDING[satellite] = p
     return p
+
+
+def _done(p, entry=None):
+    """A wake-up whose request is over. Caller holds _LOCK."""
+    if not p or p.get("done"):
+        return
+    p["done"], p["entry"] = True, entry
+    _LAST.append(p)
+    del _LAST[:-LAST_N]
 
 
 def hushed(satellite, stopped):
@@ -107,12 +134,13 @@ def _newest(now):
     with _LOCK:
         live = [p for p in _PENDING.values() if now - p["at"] <= WINDOW_S]
         for sat in [s for s, p in _PENDING.items() if now - p["at"] > WINDOW_S]:
-            _PENDING.pop(sat, None)
+            _done(_PENDING.pop(sat, None))
     return max(live, key=lambda p: p["at"]) if live else None
 
 
-def heard(pcm, text, now=None):
-    """remote_ask.hear: the audio a satellite sent and what Whisper made of it."""
+def heard(pcm, text, now=None, foreign=False):
+    """remote_ask.hear: the audio a satellite sent and what Whisper made of it. `foreign`: someone spoke, but
+    not the user (voice_match) — the TV that woke the satellite, most likely."""
     if not ENABLED:
         return None
     now = time.time() if now is None else now
@@ -124,9 +152,11 @@ def heard(pcm, text, now=None):
         return None
     with _LOCK:
         _PENDING.pop(p["satellite"], None)
-    if _real_stop(p):
-        return None                      # the user woke Jarvis to shut him up and needed no word for it
-    return record(p, "silent", False, now)
+    # a real stop: the user woke Jarvis to shut him up and needed no word for it
+    entry = None if _real_stop(p) else record(p, "voice" if foreign else "silent", False, now)
+    with _LOCK:
+        _done(p, entry)
+    return entry
 
 
 def asked(text, status, now=None):
@@ -139,15 +169,21 @@ def asked(text, status, now=None):
         return None
     with _LOCK:
         _PENDING.pop(p["satellite"], None)
+    if is_mark(text):
+        return None                      # "false alarm" itself is no wake-up a second "false alarm" could mean
+    entry = None
     if status not in ("quiet", "ignored"):
-        return None                      # a real request: the wake-up was wanted
-    if is_stop(text):
-        if _real_stop(p):
-            return None
-        return record(p, "stop", p["stopped"] is not None, now)
-    if status == "ignored":
-        return record(p, "ignored", False, now)
-    return None
+        pass                             # a real request: the wake-up was wanted (unless "false alarm" follows)
+    elif is_name(text):
+        if not _real_stop(p):
+            entry = record(p, "again", p["stopped"] is not None, now)
+    elif is_stop(text) and status != "ignored":
+        pass                             # "stop" only cancels: a change of mind, the wake-up was wanted (2026-11-27)
+    elif status == "ignored":
+        entry = record(p, "ignored", False, now)
+    with _LOCK:
+        _done(p, entry)
+    return entry
 
 
 def _real_stop(p):
@@ -156,12 +192,89 @@ def _real_stop(p):
     return bool(p["stopped"])
 
 
-def is_stop(text):
-    """The utterance, or its last sentence after the TV's words, is nothing but a stop word."""
+def _whole_and_last(text):
     import router
     text = str(text or "").strip()
     last = [s for s in re.split(r"[.!?]+", text) if s.strip()][-1:] or [""]
-    return any(bool(router.STOP_TALK.match(router._norm(t))) for t in (text, last[0]))
+    return router._norm(text), router._norm(last[0])
+
+
+def is_name(text):
+    """The utterance, or its last sentence after the TV's words, is only the name: "Jarvis." / "… Jarvis!"."""
+    return any(bool(NAME_ONLY.match(t)) for t in _whole_and_last(text))
+
+
+def is_stop(text):
+    """The utterance, or its last sentence after the TV's words, is nothing but a stop word or the name."""
+    import router
+    return any(bool(router.STOP_TALK.match(t)) or bool(NAME_ONLY.match(t)) for t in _whole_and_last(text))
+
+
+def ended(satellite, now=None, spoke=None):
+    """satellite_quiet: the satellite went from "listening" straight back to "idle" — it stopped by itself and
+    sent nothing to hear: a second "Jarvis" (confirmed) or the 5-s timeout with nobody speaking (suspected).
+    `spoke` (tests): whether Home Assistant's VAD heard speech; None = ask Home Assistant. Runs in a thread."""
+    if not ENABLED or not satellite:
+        return None
+    now = time.time() if now is None else now
+    with _LOCK:
+        p = _PENDING.get(satellite)
+        if not p or p["heard_at"] is not None or now - p["at"] > WINDOW_S:
+            return None
+        _PENDING.pop(satellite, None)
+    entry = None
+    if not _real_stop(p):                # a wake-up that cut off an answer: ending it was the point
+        if spoke is None:
+            spoke = _safe(lambda: _vad_heard(p["at"]), None)
+        if spoke is None:                # Home Assistant could not say: the timeout ends at a fixed time
+            spoke = not (TIMEOUT_S[0] <= now - p["at"] <= TIMEOUT_S[1])
+        p["heard_at"] = now
+        entry = record(p, "again", True, now) if spoke else record(p, "silent", False, now)
+    with _LOCK:
+        _done(p, entry)
+    return entry
+
+
+def _vad_heard(at):
+    """Home Assistant's debug record of the pipeline run that started at `at` (epoch s): True = its VAD heard
+    speech and the run ended without a transcript (stopped on the device), False = no speech, None = not found."""
+    import datetime
+    import ha_events
+    from websockets.sync.client import connect
+    if not ha_events.HA_URL or not ha_events.HA_TOKEN:
+        return None
+    with connect(ha_events._ws_url(), open_timeout=5, close_timeout=2, max_size=16 * 1024 * 1024) as ws:
+        json.loads(ws.recv(timeout=5))
+        ws.send(json.dumps({"type": "auth", "access_token": ha_events.HA_TOKEN}))
+        if json.loads(ws.recv(timeout=5)).get("type") != "auth_ok":
+            return None
+        seq = [0]
+
+        def call(msg):
+            seq[0] += 1
+            ws.send(json.dumps(dict(msg, id=seq[0])))
+            while True:
+                r = json.loads(ws.recv(timeout=5))
+                if r.get("id") == seq[0]:
+                    return r.get("result") or {}
+
+        def ts(iso):
+            d = datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+            return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+        best = None
+        for pl in call({"type": "assist_pipeline/pipeline/list"}).get("pipelines") or []:
+            for run in (call({"type": "assist_pipeline/pipeline_debug/list", "pipeline_id": pl["id"]})
+                        .get("pipeline_runs") or [])[-5:]:
+                gap = abs(ts(run.get("timestamp")) - at)
+                if gap <= 3 and (best is None or gap < best[0]):
+                    best = (gap, pl["id"], run["pipeline_run_id"])
+        if not best:
+            return None
+        events = call({"type": "assist_pipeline/pipeline_debug/get", "pipeline_id": best[1],
+                       "pipeline_run_id": best[2]}).get("events") or []
+    kinds = {e.get("type") for e in events}
+    return "stt-vad-start" in kinds and "stt-end" not in kinds
 
 
 # ── context ───────────────────────────────────────────────────
@@ -227,21 +340,22 @@ def record(p, kind, confirmed, now=None):
     now = time.time() if now is None else now
     room = _room(p["satellite"])
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(p["at"]))
-    clips = []
-    if kind in ("stop", "silent"):
+    clips = list((p.get("entry") or {}).get("clips") or [])     # "marked" after a suspected one: same audio
+    if kind in ("again", "silent", "marked", "voice") and not clips:
         try:
             CLIPS.mkdir(parents=True, exist_ok=True)
             base = f"{stamp}-{_short(p['satellite'])}-{kind}"
             if len(p["pcm"]) >= RATE:                       # half a second and more
                 clips.append(_wav(CLIPS / f"{base}-after.wav", p["pcm"]))
             near_pc = any(w in f"{p['satellite'].lower()} {room}".replace("_", " ") for w in PC_ROOMS)
-            if kind == "stop" and near_pc and len(p["ring"]) >= RATE:
+            if kind in ("again", "marked") and near_pc and len(p["ring"]) >= RATE:
                 clips.append(_wav(CLIPS / f"{base}-trigger.wav", p["ring"]))
             _prune()
         except OSError as e:
             log.warning("false wake-up: clip not saved (%s)", str(e)[:120])
     ctx = p.get("context") or {}
     entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(p["at"])), "ts": round(p["at"], 1),
+             "wake": f"{p['at']:.6f}",     # the same wake-up logged twice (suspected, then "false alarm") counts once
              "kind": kind, "confirmed": bool(confirmed), "satellite": p["satellite"], "room": room,
              "after_s": round((p["heard_at"] or now) - p["at"], 1), "clips": clips,
              "sensitivity": ctx.get("sensitivity", ""), "sensitivity_since": ctx.get("sensitivity_since", ""),
@@ -267,19 +381,24 @@ def _prune():
 
 
 def entries(days=DAYS, now=None):
+    """One entry per wake-up: a suspected one confirmed later by "false alarm" counts once, as confirmed."""
     now = time.time() if now is None else now
-    out = []
+    out = {}
     try:
         for line in LOG.read_text(encoding="utf-8").splitlines():
             try:
                 e = json.loads(line)
             except ValueError:
                 continue
+            if e.get("kind") == "stop":
+                continue                 # until 2026-11-27 a bare "stop" counted; often it was a change of mind
             if now - float(e.get("ts") or 0) <= days * 86400:
-                out.append(e)
+                key = (e.get("satellite"), e.get("wake") or id(e))
+                if key not in out or e.get("confirmed") or not out[key].get("confirmed"):
+                    out[key] = e
     except OSError:
         pass
-    return out
+    return list(out.values())
 
 
 # ── learning: the sensitivity ─────────────────────────────────
@@ -316,7 +435,7 @@ def propose(satellite, now=None):
     lower = LEVELS[LEVELS.index(level) + 1]
     room = _room(satellite).capitalize() or _short(satellite)
     playing = sorted({e.get("ambience") or ("PC sound" if e.get("pc_audio") else "") for e in mine} - {""})
-    why = (f"{len(mine)} false wake-ups in 7 days, each one cancelled with “stop”"
+    why = (f"{len(mine)} false wake-ups in 7 days, each one cancelled with a second “Jarvis” or reported as a “false alarm”"
            + (f"; playing at the time: {', '.join(playing)}" if playing else "")
            + f". One step less sensitive ({LEVEL_TEXT[lower]}) wakes up by mistake less often, but is more likely to miss “Jarvis” from a distance.")
     return proposals.add("wake_sensitivity", f"Satellite {room}: make the wake word less sensitive", why,
@@ -366,8 +485,59 @@ def summary_text(days=DAYS, now=None):
     return " ".join(parts)
 
 
+# "Jarvis, false alarm" — short, easy to say right after a wrong wake-up; the longer ways work as well
+MARK = re.compile(r"\bfalse (?:alarm|wake|trigger|activation)"
+                  r"|(?:woken?|woke|triggered|activated|set off|went off|gone off|started)(?: \w+){0,2} "
+                  r"(?:by mistake|by accident|falsely|wrongly|for no reason|without (?:a )?reason)"
+                  r"|(?:falsely|wrongly|accidentally|mistakenly) (?:woken?|triggered|activated|set off|went off)")
+QUESTION = re.compile(r"\b(?:how (?:often|many)|when|which|were there|did you have|what (?:is|are|does|was)|"
+                      r"count|statistics?|overview|show|tell me|list)\b")
+
+
+def _mark_words(n):
+    """A statement about the last wake-up, not a question about them; "false alarm" only in a short sentence
+    (the smoke detector's false alarm is something else)."""
+    if not n or QUESTION.search(n) or not MARK.search(n):
+        return False
+    return "false alarm" not in n or len(n.split()) <= 6 or bool(re.search(r"\b(?:that was|the last|just now)\b", n))
+
+
+def is_mark(text):
+    import router
+    return _mark_words(router._norm(text))
+
+
+def _ago(seconds):
+    s = int(round(seconds))
+    if s < 90:
+        return f"{s} seconds"
+    m = round(s / 60)
+    return "a minute" if m == 1 else f"{m} minutes"
+
+
+def mark(now=None):
+    """'False alarm': the newest finished wake-up within MARK_S was a false one -> confirmed, with its audio."""
+    if not ENABLED:
+        return "Learning from false wake-ups is switched off, Sir."
+    now = time.time() if now is None else now
+    with _LOCK:
+        live = [p for p in _LAST if now - p["at"] <= MARK_S]
+    if not live:
+        return f"I cannot find a satellite wake-up in the last {_ago(MARK_S)}, Sir."
+    p = live[-1]
+    room = _room(p["satellite"]) or _short(p["satellite"])
+    if p.get("marked") or (p.get("entry") or {}).get("confirmed"):
+        return f"I have already noted the wake-up in the {room} as a false one, Sir."
+    p["marked"] = True
+    record(p, "marked", True, now)
+    return (f"Noted, Sir: the wake-up in the {room} {_ago(now - p['at'])} ago was a false one. "
+            "The recording joins the counter-examples.")
+
+
 def handle(n):
-    """Router: 'How often were you woken up by mistake?' -> the week's count, locally."""
+    """Router: 'Jarvis, false alarm' marks the last wake-up; 'How often were you woken up by mistake?' -> the week's count."""
+    if _mark_words(n or ""):
+        return mark()
     return summary_text() if ASK.search(n or "") else None
 
 
@@ -376,3 +546,4 @@ def reset():
     with _LOCK:
         _PENDING.clear()
         _OPENED.clear()
+        _LAST.clear()

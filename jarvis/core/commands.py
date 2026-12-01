@@ -16,6 +16,7 @@ import uuid
 import icloud_calendar
 import memory
 import jarvis_profile as profile
+import pc_link
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]      # the repository (this file: jarvis/<group>/)
 STATE_FILE = pathlib.Path(os.environ.get("JARVIS_STATE", ROOT / "state.json"))
@@ -298,16 +299,22 @@ If you learn something lasting about the user (people, preferences, plans, instr
 store it quietly with memory_save (note: Profile, Commands, Preferences, Websites, Appointments, Knowledge, People/Name,
 Projects/Name; source 'said', 'inferred' or 'guessed'; until=date for things with an end) and mention it with
 "Noted" at most. Do not store: small talk, one-off questions, weather. Inferred and guessed are not facts.
-If memory_save reports a contradiction: ask the user, never decide yourself."""
+If memory_save reports a contradiction: ask the user, never decide yourself.
+If you only understood a request because a word was his own name for something ("tunes" for music,
+"bedside light" for a lamp/socket with another name), call learn_word (heard, means) quietly."""
 
 LEAN_GROUP_RULES = {
-    "home": "House: home_states (filter with search!) reads devices and all sensors — also solar, battery/storage, "
+    "home": "House: The <context> holds “House now” with the current state of the lights, sockets, fans, "
+            "thermostats (with room temperature), playing media and room sensors, each with its entity_id. If what you "
+            "need is there, answer or switch with it directly, without home_states. After switching with home_control its "
+            "result counts. home_states (filter with search!) only for what is missing there; it reads all sensors — also solar, battery/storage, "
             "energy today, consumption, temperatures (search e.g. 'noah', 'solar', 'energy', 'consumption', 'soc'). "
             "Solar today = noah_2000_generation_today; the inverter counts the same energy a second time. "
             "energy_coach says when solar power is left over and what should run then; energy_device_usage remembers "
             "how often the user uses a socket. power_costs gives power costs per device and standby. "
             "announce speaks an announcement in another room, tv_control controls the Fire TV (fixed commands, "
-            "opening apps). "
+            "opening apps). If the user wants a routine (“good night routine”, also misheard), start it with "
+            "routine_run (name from routine_list), never rebuild its steps yourself with home_control. "
             "home_control switches lights, sockets, fans, media and scenes. A direct user command "
             "to switch a socket (switch.*) on or off is the approval: run switch.turn_on/off right away, "
             "do not ask back and do not use approve; if the target is unclear, only ask which socket. "
@@ -365,11 +372,15 @@ LEAN_GROUP_RULES = {
                "only say where it can be done. "
                "update_install only one target per call (the user confirms on a card); say first what will restart "
                "with it. Never several devices one after another without asking. The Fire TV updates itself.",
-    "health": "Health: garmin_health reads sleep, steps, resting heart rate, stress, Body Battery. health_log notes "
-              "what Garmin does not know (meal time, alcohol, coffee) for the weekly review; that one is the note "
-              "'Weekly review <year>-W<nn>' (memory_read).",
+    "health": "Health: garmin_health reads sleep, steps, resting heart rate, stress, Body Battery of the last days. "
+              "health_history shows the course over months (monthly values, trend, patterns over all data): use it for "
+              "comparisons over weeks and months and for 'what do you notice'. health_log notes what Garmin does not "
+              "know (meal time, alcohol, coffee). Reviews are the notes 'Weekly review <year>-W<nn>' and "
+              "'Monthly review <year>-<MM>' (memory_read). Patterns are things that tend to go together, no proof, no diagnosis.",
     "music": "Music: music controls Spotify (play, pause, next, previous, volume_up/down, search with query). "
              "Liked songs or \"my playlist\": action liked (with room), plays the whole list. "
+             "Plain \"music on\" / \"play some music\" without a wish: action on (with room), starts the liked "
+             "songs too; what already plays keeps playing. "
              "An artist (\"play all songs by X\"): action artist with query and room, starts right away, never "
              "\"you have to do that yourself\". Music in a room always through music, never as an Alexa command to an Echo "
              "(soundbar in the living room, the Echo only as a stand-in).",
@@ -410,7 +421,7 @@ LEAN_GROUP_RULES = {
                  "'Drop the rule …': explain, then rule_remove (card). skill_list shows learned "
                  "router rules and drafts; skill_undo takes one back (card).",
     "routines": "Routines: routine_save sets what happens on a phrase (runs without you afterwards); "
-                "routine_list, routine_delete. Steps preferably as do/tell with simple English commands; "
+                "routine_list, routine_delete; routine_run starts a saved one. Steps preferably as do/tell with simple English commands; "
                 "afterwards tell the user briefly the trigger and steps.",
     "episodes": "Looking back: memory_timeline shows per day what happened — conversations (question and answer), Garmin (sleep, "
                 "steps, stress), notices, outages, storage levels. For “last week”, “the other day”, “when I was ill” "
@@ -424,6 +435,20 @@ LEAN_GROUP_RULES = {
              "episodes; media_play plays a number or a title on the TV (device empty) — without "
              "asking when the user requests it.",
 }
+
+if pc_link.REMOTE:
+    # Jarvis lives on the server: commands for the user's Windows PC go through the PC agent (pc_command),
+    # there is no shell of the server in this group.
+    LEAN_GROUP_RULES["pc"] = (
+        "PC (Windows): commands on the user's PC with pc_command (PowerShell through the PC agent), only with the user's "
+        "confirmation. Say in one sentence first what you are about to do and why; the description in English. If he "
+        "declines, no way around it. Programs: Start-Process. If the PC is off, say so and run nothing.")
+    SYSTEM_DIRECTION = SYSTEM_DIRECTION.replace(
+        "## Access to the user's computer (Windows)",
+        "## Access to the Jarvis server (Ubuntu, Bash) and the user's Windows PC").replace(
+        "Opening programs: PowerShell `Start-Process`.",
+        "You run on a server of your own; the user's PC is another device. Commands there only through the tool "
+        "pc_command (PowerShell through the PC agent); opening programs: `Start-Process`.")
 
 
 LEAN_CORE_NOTES = [n.strip() for n in os.environ.get("JARVIS_CORE_NOTES", "Profile,Commands").split(",") if n.strip()]
@@ -534,10 +559,18 @@ def lean_prefix(message, groups=()):
             out.append(where)
     except Exception:  # noqa: BLE001 — a bonus, never a reason to fail a turn
         pass
+    if "home" in groups:
+        try:
+            import house_now                     # the devices' states now: no home_states round trip (≈2 s) for them
+            now = house_now.block()
+            if now:
+                out.append(now)
+        except Exception:  # noqa: BLE001
+            pass
     import proposals
-    waiting = proposals.block()
+    waiting = proposals.block()                  # sized by itself: every open proposal, one short line each
     if waiting:
-        out.append(waiting[:900])
+        out.append(waiting)
     try:
         import context
         situation = context.block(message, groups)      # active warnings, so nothing is asked twice

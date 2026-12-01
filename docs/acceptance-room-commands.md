@@ -38,11 +38,31 @@ Noticed: Jarvis had not been running since about 12:09 before the test (no crash
 Also found and fixed: a learned wording ("light on" → the LED) skipped the question in the bedroom, and the Sonos
 switch "Bedroom TV autoplay" counted as a device. Both have a test now.
 
+## Trial run 2026-11-27, 07:50–07:58 (server, real HA, switching captured)
+
+Jarvis has been running on the Ubuntu server since 2026-11-25; room awareness is on there (`JARVIS_ROOM_SCOPE` default 1).
+Probe: room and sensors given, devices, areas and learned wordings real, `jarvis_mcp._home` recorded.
+
+| Situation | Command | Result |
+|---|---|---|
+| Living room, sure | "Light on/off", "TV on", "heating on", "make it warmer" | LED, `switch.tv`, both living-room thermostats, 21 °C · output living-room soundbar |
+| Bedroom, sure | "Light on/off", "TV on", "warmer", "TV on in the living room" | Hue Bedroom, `switch.tv_bedroom`, bedroom thermostats, the named room wins · output bedroom Sonos |
+| unsure (helper living room, bedroom sensor busy) | "TV on" → "living room", "heating on" → "forget it" | question, then `switch.tv`; cancelling switches nothing |
+| HA not reachable | – | status `offline`, context "whereabouts unknown … ask briefly" |
+
+Found and fixed (07:55): when unsure, "light on" switched the LED without asking. The learned wording "light" → the
+LED dates from 2026-10-15, when the LED was the only light, and skipped the question. Now a bare "light on" asks when
+both rooms have a lamp; "bedroom" switches the Hue. Test `Unsure.test_bare_light_on_asks_when_both_rooms_have_a_lamp`,
+server 1339 tests OK.
+
+The point "In the bedroom 'light on' brings the question" is out of date: since 2026-11-06 there is the Hue in the
+bedroom, and "light on" switches it there.
+
 ## Open (needs the user at home and the change live)
 
 - [ ] A real change of room: run `scripts\room_probe.py --watch`, walk living room → bedroom → bathroom → living room
 - [x] "Light on" in the living room switches the LED (live 2026-11-05, 16:41)
-- [ ] In the bedroom "light on" brings the question. There is no second switchable light in the flat
+- [ ] In the bedroom "light on" switches the Hue (trial run 2026-11-27, not live yet)
 - [ ] Answer through the Sonos in the bedroom while music plays there: the music gets quieter and plays on afterwards (volume, track, grouping)
 - [ ] The question while walking (helper still on the old room, the new sensor busy)
 - [ ] Fallback: Sonos without power → "The speaker … cannot be reached right now" on the device; HA stopped → "I cannot see which room you are in right now"

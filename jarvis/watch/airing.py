@@ -111,6 +111,8 @@ def _history(entity_id, days=3):
     start = (dt.datetime.now().astimezone() - dt.timedelta(days=days)).isoformat()
     q = (f"/api/history/period/{urllib.parse.quote(start)}?filter_entity_id={entity_id}"
          "&minimal_response&no_attributes")
+    if not briefing.HA_TOKEN:       # never ask without a token: HA counts that as a failed login
+        return []
     req = urllib.request.Request(briefing.HA_URL + q, headers={"Authorization": f"Bearer {briefing.HA_TOKEN}"})
     with urllib.request.urlopen(req, timeout=20) as r:
         rows = (json.loads(r.read() or b"[]") or [[]])[0]
@@ -167,9 +169,18 @@ def mould_check(states_list, now=None):
     return said
 
 
+# A question about humidity that is not "how wet is it now" — "Can I get the humidity down if I turn the heating
+# on?" (2026-11-27) got the room figures instead of an answer. Those go to Claude.
+_NOT_STATUS = re.compile(r"\b(when|if|why|how come|heating|heat|heater|radiators?|help|helps|bring|down|lower|"
+                         r"reduc\w*|decreas\w*|less|dry|drier|dries|drying|dehumidif\w*|in general|generally|"
+                         r"actually|mould|mold|comes? from|coming from|explain\w*)\b")
+
+
 def handle(n):
     if not re.search(r"\b(should i (air|ventilate|open the windows?)|is it worth (airing|ventilating|opening the windows?)|is (airing|ventilating) worth|"
                      r"(airing|ventilating) (is )?worth it|worth airing|how humid|humidity)\b", n):
+        return None
+    if len(n.split()) > 12 or _NOT_STATUS.search(n):
         return None
     import briefing
     data = rooms({s["entity_id"]: s for s in briefing._ha_states()})

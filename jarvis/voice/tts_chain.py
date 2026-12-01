@@ -168,7 +168,7 @@ class Fish:
         res["empty"] = (not self.model.endswith("-free")
                         and (pkg.get("balance") or 0) <= 0 and res["credit_usd"] <= 0)
         res["text"] = (f"Paket {pkg.get('balance')}/{pkg.get('total')}, Guthaben {abs(res['credit_usd']):.2f} $"
-                       + (" · Modell kostenlos" if self.model.endswith("-free") else ""))
+                       + (" · free model" if self.model.endswith("-free") else ""))
         return res
 
 
@@ -348,7 +348,11 @@ def _gpu_watch():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     py = hostos.venv_python(root, ".venv-tts")
     url = os.environ.get("LOCAL_TTS_URL", "").strip().rstrip("/")
-    if not url or not os.path.exists(py):
+    import pc_link
+    # On the server the GPU voice lives on the PC: its agent starts it and forwards the port through
+    # the SSH tunnel, so LOCAL_TTS_URL answers here exactly while the PC is on. Only watch, never start.
+    borrowed = pc_link.REMOTE and not os.path.exists(py)
+    if not url or not (os.path.exists(py) or borrowed):
         return
 
     def health():
@@ -358,7 +362,7 @@ def _gpu_watch():
         except Exception:  # noqa: BLE001
             return None
 
-    if health() is None:
+    if health() is None and not borrowed:
         _gpu_start(root, py)
     while True:
         if _GPU.get("paused"):
@@ -369,7 +373,8 @@ def _gpu_watch():
         if h is None and _GPU.get("proc") is not None and _GPU["proc"].poll() is not None:
             _gpu_start(root, py)                 # resumed after a pause (or it died): start it again
         _GPU["ready"] = bool(h and h.get("ready"))
-        time.sleep(5 if not _GPU["ready"] else 60)
+        # a borrowed voice goes away with the PC: look often, so Piper takes over within seconds
+        time.sleep(5 if not _GPU["ready"] or borrowed else 60)
 
 
 class Azure:
@@ -444,7 +449,7 @@ class Edge:
             raise Transient(str(e))
 
     def balance(self):
-        return {"text": "kostenlos", "empty": False}
+        return {"text": "free", "empty": False}
 
 
 ADAPTERS = {a.name: a for a in (Fish(), ElevenLabs(), Local(), Azure(), Google(), Edge())}

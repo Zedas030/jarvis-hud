@@ -42,7 +42,7 @@ def load():
         print(f"[local-tts] Chatterbox ready on {device} ({time.time() - t:.1f} s)", flush=True)
     except Exception as e:  # noqa: BLE001
         STATE["error"] = str(e)[:300]
-        print(f"[local-tts] Laden fehlgeschlagen: {e}", flush=True)
+        print(f"[local-tts] loading failed: {e}", flush=True)
 
 
 def synth(text):

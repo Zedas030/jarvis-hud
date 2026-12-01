@@ -40,7 +40,41 @@ class Factory(unittest.TestCase):
         self.assertEqual(learning.alias("reading lamp off"), [])
         self.assertEqual(proposals.pending(), [])            # once is not yet a habit
 
+    def test_recurring_goes_live_by_itself(self):
+        """2026-11-23: he chose that a wording Claude resolved twice the same way holds without a card."""
+        learning.observe("Turn off the reading lamp", SWITCH)
+        self.assertEqual(learning.alias("reading lamp"), [])
+        learning.observe("Reading lamp off please", SWITCH)
+        self.assertEqual(learning.alias("reading lamp on"), ["light.reading_lamp"])
+        self.assertEqual(proposals.pending(), [])
+        self.assertIn("on my own", learning.note(KEY))
+        self.assertEqual(sf.history(KEY)[-1]["after"]["how"], "auto")
+
+    def test_auto_stops_at_the_checks(self):
+        bad = [("home_control", {"entity_id": "light.gone", "service": "turn_off"})]
+        learning.observe("Turn the thing off", bad)
+        learning.observe("The thing off", bad)
+        self.assertEqual(learning.alias("thing"), [])
+        self.assertEqual(proposals.pending()[0]["kind"], "skill")      # a card says what is wrong
+
+    def test_old_card_closes_when_it_goes_live(self):
+        sf.AUTO = False
+        try:
+            learning.observe("Turn off the reading lamp", SWITCH)
+            learning.observe("Reading lamp off please", SWITCH)
+            self.assertEqual(len(proposals.pending()), 1)
+        finally:
+            sf.AUTO = True
+        learning.observe("Reading lamp off", SWITCH)
+        self.assertEqual(learning.alias("reading lamp"), ["light.reading_lamp"])
+        self.assertEqual(proposals.pending(), [])
+
+    def test_room_said_twice_is_one_wording(self):
+        self.assertEqual(learning.key("Bedroom light in the bedroom on"), learning.key("Bedroom light on"))
+
     def test_recurring_becomes_proposal_and_card_activates(self):
+        sf.AUTO = False
+        self.addCleanup(setattr, sf, "AUTO", True)
         learning.observe("Turn off the reading lamp", SWITCH)
         learning.observe("Reading lamp off please", SWITCH)
         p = proposals.pending()[0]

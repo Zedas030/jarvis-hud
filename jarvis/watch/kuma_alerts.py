@@ -1,7 +1,7 @@
 """
 Uptime Kuma alarms at once, and "Shall I restart the container?" — the restart only after a card.
 
-Before 10.11.2026 Jarvis learnt about a Kuma outage from the homelab watcher (status page every 5 minutes,
+Before 2026-11-10 Jarvis learnt about a Kuma outage from the homelab watcher (status page every 5 minutes,
 two rounds to confirm), so up to ten minutes late, and could only report it. Now:
 
   1. The HA automation that sends Kuma's webhook to the phone also fires the HA event

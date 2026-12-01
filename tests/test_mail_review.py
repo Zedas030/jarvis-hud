@@ -119,6 +119,23 @@ class MarkAll(unittest.TestCase):
         self.assertTrue(run(box, jarvis_mcp._mail_mark, {"search": "bank"}).startswith("1 mails marked as read"))
         self.assertEqual(re.sub(r"\D", "", box.stored[0][0]), "107")
 
+    def test_several_senders_in_one_call(self):
+        # 2026-11-23: four calls, one per sender, and web.de cut the fourth login off after 20 s
+        box = Box(20)
+        with mock.patch.object(mailboxes, "accounts", return_value=[ACC]), \
+                mock.patch.object(mailboxes, "connect", return_value=box) as connect:
+            out = jarvis_mcp._mail_mark({"search": "Shop 2 < | bank|shop 3 <"})
+        self.assertTrue(out.startswith("3 mails marked as read"), out)
+        self.assertEqual(connect.call_count, 2)        # one look, one store — not two per sender
+        self.assertEqual(sorted(int(u) for u in box.stored[0][0].split(",")), [102, 103, 107])
+
+    def test_a_reset_login_is_tried_once_more(self):
+        box = Box(3)
+        with mock.patch.object(mailboxes, "accounts", return_value=[ACC]), mock.patch.object(mailboxes.time, "sleep"), \
+                mock.patch.object(mailboxes, "connect", side_effect=[ConnectionResetError(10054, "reset"), box, box, box]):
+            self.assertTrue(jarvis_mcp._mail_mark({"search": "bank"}).startswith("No matching"))
+            self.assertTrue(jarvis_mcp._mail_mark({"search": "shop"}).startswith("3 mails marked as read"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -531,6 +531,10 @@ class Session:
 
     def say(self, text):
         """A notice or alarm text to read aloud, when nothing else is going on."""
+        import events
+        if not events.spoken(text, "hud"):     # the server already said it in the room (notice_voice.py)
+            self._emit("speak_done", interrupted=False, spoken="")
+            return
         with self.lock:
             self.say_queue.append(text)
             self._drain_say()
@@ -554,7 +558,7 @@ class Session:
         """Thinking or speaking: what a satellite starting to listen stops (satellite_quiet.py)."""
         return self.machine.state in (st.THINKING, st.SPEAKING, st.INTERRUPTED, st.RESUMING)
 
-    def stop(self, why="Stopp-Knopf"):
+    def stop(self, why="stop button"):
         with self.lock:
             if self.machine.state in (st.SPEAKING, st.INTERRUPTED, st.RESUMING):
                 self._stop_speaking(why)
@@ -699,7 +703,7 @@ class Session:
             if run["cancelled"] or self.run is not run:
                 return
             self.run = None
-            self.log(f"Anfrage fehlgeschlagen: {msg}")
+            self.log(f"request failed: {msg}")
             self._emit("run", ev={"t": "error", "message": f"No connection to the brain: {msg}"})
             self._new_answer(run["message"])
             self.answer_done = True
@@ -1044,7 +1048,7 @@ class Session:
         try:
             text = self.sh.rec.final(clip) if self.sh.rec.available else ""
         except Exception as e:  # noqa: BLE001
-            self.log(f"Spracherkennung fehlgeschlagen: {str(e)[:60]}")
+            self.log(f"speech recognition failed: {str(e)[:60]}")
             text = ""
         with self.lock:
             if not self.alive or self.machine.state != st.INTERRUPTED or self.paused_at != paused_at:
@@ -1070,8 +1074,8 @@ class Session:
             elif _norm(rest) in {_norm(w) for w in self.cfg.barge.stop_words} or \
                     re.match(r"^(stopp?|halt)\b", _norm(rest)):
                 self.log(f"“{text}” — I stop")
-                self._stop_speaking("Stopp-Wort")
-                self._finish_turn(interrupted=True, why="Stopp-Wort")
+                self._stop_speaking("stop word")
+                self._finish_turn(interrupted=True, why="stop word")
                 voice_metrics.event("barge_ins", outcome="stop")
             elif strict and not named:
                 self._resume("without “Jarvis” during TV/music")

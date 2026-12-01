@@ -13,7 +13,7 @@ import alexa_voice
 import satellite_followup as sf
 import sonos
 
-PE = "assist_satellite.living_room_home_assistant_voice_09fdba_assist_satellite"
+PE = "assist_satellite.living_room_home_assistant_voice_a1b2c4_assist_satellite"
 ECHO = "notify.alexa_media_user_echo_dot"
 
 

@@ -1,5 +1,26 @@
 # Rebuild plan: Jarvis on its own Ubuntu server (without a GPU)
 
+> **Carried out on 2026-11-25.** Jarvis runs as `jarvis.service` on the server, the PC is connected through the
+> PC agent. How it is built and how to run it: `docs/installation.md` ("Jarvis on a Linux server"),
+> `ARCHITECTURE.md` ("Server and PC") and `SECURITY.md` ("The PC agent").
+> Differences from the plan below:
+>
+> - **Hardware:** i7-9700, 16 GB, Ubuntu 26.04 Desktop (GNOME and RDP stay), user `user`.
+> - **Access from the PC:** no `JARVIS_TRUSTED_IPS`. The PC agent holds an SSH tunnel; the HUD on the PC stays
+>   `http://localhost:8720` and therefore still counts as local. No code for trusted IPs needed.
+> - **PC agent:** no HTTP service of its own on port 8740 of the PC. The agent connects outwards
+>   (through the tunnel) to the server and runs marked functions of the existing code there.
+> - **Graphics card:** with the PC on, Whisper `large-v3-turbo` runs on its GPU (measured 0.3 s for a 7.5 s
+>   sentence), and the GPU voice and Ollama come from there as well. PC off: Whisper `small` on the server's
+>   CPU (1.1–1.8 s), Piper as the local voice. `medium` (3–3.6 s) and `large-v3-turbo` (4 s) were too slow on
+>   the CPU.
+> - **Tailscale:** in the tailnet the server is called `user` (before that the PC, now `user-pc`). The address for
+>   the iPad, the iPhone and Home Assistant has stayed the same that way, nothing had to be paired again.
+> - **Parallel running (phase 2)** was dropped: switched over directly, the PC's state stays as the way back.
+> - **Vault:** Syncthing keeps `vault/` in step between server and PC (since 2026-11-25, see `docs/installation.md`).
+> - **Open:** a fixed IP for the server in the FRITZ!Box, a metering socket for the server, switching off the
+>   server's key expiry in Tailscale.
+
 As of 2026-10-29. It adds to `PORTING.md` (inventory of the Windows-specific places) the concrete decision,
 the hardware, the phases and the acceptance test.
 

@@ -25,6 +25,7 @@ import tempfile
 import time
 
 import hostos
+import pc_link
 
 MODEL = os.environ.get("JARVIS_VISION_MODEL", "sonnet").strip()
 MAX_WIDTH = int(os.environ.get("JARVIS_VISION_MAX_WIDTH", "1600"))
@@ -54,6 +55,39 @@ def available():
 
 def capture(whole=False):
     """(png path, None) or (None, refusal text). The caller deletes the file."""
+    if not (pc_link.REMOTE or pc_link.OFF):
+        return _capture_here(whole)
+    # the screen is the PC's: the agent takes the picture there and hands over the bytes
+    try:
+        data, refusal = capture_png(whole)
+    except pc_link.Offline:
+        return None, "The PC is off, Sir — there is no screen to look at right now."
+    except pc_link.Failed as e:
+        return None, f"Screenshot failed: {str(e)[:160]}"
+    if refusal or not data:
+        return None, refusal or "Screenshot failed."
+    out = pathlib.Path(tempfile.mkdtemp(prefix="jarvis-vision-")) / "screen.png"
+    out.write_bytes(data)
+    return out, None
+
+
+@pc_link.on_pc("vision.capture_png", timeout=50)
+def capture_png(whole=False):
+    """(png bytes, None) or (None, refusal text) — the picture leaves the PC only towards Jarvis' own server."""
+    path, refusal = _capture_here(whole)
+    if refusal:
+        return None, refusal
+    try:
+        return path.read_bytes(), None
+    finally:
+        try:
+            path.unlink()
+            path.parent.rmdir()
+        except OSError:
+            pass
+
+
+def _capture_here(whole=False):
     import ctypes
     import desktop
     hwnd, title = desktop._foreground_title()
@@ -72,7 +106,7 @@ def capture(whole=False):
     p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40,
                        **hostos.QUIET)
     if p.returncode != 0 or not out.exists():
-        return None, f"Screenshot fehlgeschlagen: {(p.stderr or '').strip()[:160]}"
+        return None, f"Screenshot failed: {(p.stderr or '').strip()[:160]}"
     return out, None
 
 

@@ -12,6 +12,10 @@ raw-*.log
 # personal memory
 vault/Erinnerungen/
 vault/Gespraeche/
+vault/Memories/
+vault/Conversations/
+vault/Trash/
+vault/Day digests/
 .jarvis-mcp.json
 .garmin_tokens/
 .venv/
@@ -24,6 +28,7 @@ models/
 .jarvis-mcp*.json
 logs/
 vault/Papierkorb/
+vault/Data/
 hoerprobe_*.wav
 .env.*
 !.env.example
@@ -39,6 +44,10 @@ config/apps.json
 config/devices.json
 config/homelab.json
 config/spotify_token.json
+config/spotify_connect_token.json
+config/voice_profile.json
+config/pronunciation.json
+config/energy_coach.json
 
 # vault backups and exports (memory_tools.py)
 backups/
@@ -48,3 +57,11 @@ config/learned.history.jsonl
 
 # wake word runtime and models for the iPad (scripts/fetch_wakeword.py)
 ui/vendor/
+
+# old autostart shortcut, moved aside by scripts/install-pc-agent.ps1
+Jarvis.lnk.old
+
+# Syncthing markers in the vault (server <-> PC sync)
+vault/.stfolder/
+vault/.stignore
+vault/*.lock

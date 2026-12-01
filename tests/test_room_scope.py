@@ -32,9 +32,9 @@ AREAS = {"light.light": "Living room", "switch.tv": "Living room", "switch.pc": 
          "binary_sensor.bathroom_presence_bathroom": "Bathroom"}
 HOME = {"device_aliases": {"light.light": ["Light", "Lamp"]},
         "climate_groups": {"Living room": ["climate.living_room_left"], "Bedroom": ["climate.bedroom_left"]},
-        "room_scope": {"areas": {"Bathroom": "Bedroom"},
-                       "sensors": {"Living room": ["binary_sensor.lr"], "Bedroom": ["binary_sensor.br",
-                                                                                     "binary_sensor.bath"]}}}
+        "room_scope": {"inside": {"Bathroom": "Bedroom"},
+                       "sensors": {"Living room": ["binary_sensor.lr"], "Bedroom": ["binary_sensor.br"],
+                                   "Bathroom": ["binary_sensor.bath"]}}}
 CALLS = []
 CLIMATE = {}             # entity -> {"state": ..., "attributes": {...}}
 
@@ -196,6 +196,20 @@ class Unsure(Base):
             self.say("Light on")
         self.assertEqual(CALLS, [("light.light", "turn_on", {})])
 
+    def test_bare_light_on_asks_when_both_rooms_have_a_lamp(self):
+        # acceptance 2026-11-27: the learned "light" -> LED switched the living room while walking into the bedroom
+        hue = {"entity_id": "light.bedroom_hue", "state": "off", "attributes": {"friendly_name": "Hue Bedroom"}}
+        states = [{"entity_id": e, "state": "off", "attributes": {"friendly_name": nm}} for e, nm in DEVICES] + [hue]
+        areas = dict(AREAS, **{"light.bedroom_hue": "Bedroom"})
+        with mock.patch.object(briefing, "_ha_states", return_value=states), \
+                mock.patch.object(room_scope, "_areas", return_value={"map": areas, "names": {}}), \
+                mock.patch.object(learning, "alias", side_effect=lambda n: ["light.light"] if "light" in n else []):
+            router._DEV["at"] = 0
+            self.assertIn("Living room or Bedroom", self.say("Light on"))
+            self.assertEqual(CALLS, [])
+            self.say("Bedroom")
+        self.assertEqual(CALLS, [("light.bedroom_hue", "turn_on", {})])
+
     def test_heating_asks(self):
         self.assertIn(" or ", self.say("warmer"))
         self.say("in the living room")
@@ -231,8 +245,63 @@ class Fallbacks(Base):
         self.busy = set()                          # asleep: no sensor sees him, the helper keeps the room
         self.assertTrue(room_scope.current()["sure"])
 
-    def test_bathroom_counts_as_bedroom(self):
-        self.assertEqual(room_scope.room_of("binary_sensor.bathroom_presence_bathroom"), "Bedroom")
+    def test_bathroom_is_its_own_room(self):
+        # 2026-11-27 (the user): "bedroom, light on" must not switch the bathroom LED any more
+        self.assertEqual(room_scope.room_of("binary_sensor.bathroom_presence_bathroom"), "Bathroom")
+        self.assertNotIn("binary_sensor.bathroom_presence_bathroom", room_scope.eids("Bedroom"))
+        self.assertIn("binary_sensor.bathroom_presence_bathroom", room_scope.eids("Bathroom"))
+
+
+class Bathroom(Base):
+    """2026-11-27: the bathroom is its own room. The helper still says "Bedroom" there (the bathroom is reached
+    through the bedroom); the bathroom sensor decides, and answers come from the bedroom speaker."""
+    room = "Bedroom"
+    LED = ("light.bathroom_led", "LED Bathroom")
+    HUE = ("light.bedroom_hue", "Hue Bedroom")
+
+    def setUp(self):
+        super().setUp()
+        states = [{"entity_id": e, "state": "off", "attributes": {"friendly_name": nm}}
+                  for e, nm in DEVICES + [self.LED, self.HUE]]
+        areas = dict(AREAS, **{"light.bathroom_led": "Bathroom", "light.bedroom_hue": "Bedroom"})
+        self.bath_patches = [mock.patch.object(briefing, "_ha_states", return_value=states),
+                             mock.patch.object(room_scope, "_areas", return_value={"map": areas, "names": {}})]
+        for p in self.bath_patches:
+            p.start()
+        router._DEV["at"] = 0
+
+    def tearDown(self):
+        for p in reversed(self.bath_patches):     # before Base's own patches of the same names, or they stay on
+            p.stop()
+        super().tearDown()
+
+    def test_in_the_bathroom(self):
+        self.busy = {"Bathroom"}
+        self.assertEqual(room_scope.current(), {"room": "Bathroom", "sure": True, "candidates": ["Bathroom"],
+                                                "status": "ok"})
+        self.say("Light on")
+        self.assertEqual(CALLS, [("light.bathroom_led", "turn_on", {})])
+        self.assertIn("in the Bathroom", room_scope.line())
+        self.assertNotIn("count as one", room_scope.line())
+
+    def test_in_the_bedroom_only_the_bedroom_lamp(self):
+        self.busy = {"Bedroom"}
+        self.say("Light on")
+        self.assertEqual(CALLS, [("light.bedroom_hue", "turn_on", {})])
+
+    def test_named_bedroom_leaves_the_bathroom_alone(self):
+        self.busy = {"Bathroom"}
+        self.say("Turn the light in the bedroom on")
+        self.assertEqual(CALLS, [("light.bedroom_hue", "turn_on", {})])
+
+    def test_both_sensors_busy_keeps_the_bedroom(self):
+        self.busy = {"Bedroom", "Bathroom"}              # walking in: the bedroom sensor holds 15 s
+        self.assertEqual(room_scope.current()["room"], "Bedroom")
+
+    def test_answers_from_the_bedroom_speaker(self):
+        self.busy = {"Bathroom"}
+        self.assertEqual(room_scope.answer_room("Living room"), "Bedroom")
+        self.assertEqual(room_scope.answer_room("Bathroom"), "Bedroom")
 
 
 class AnswerRoom(Base):

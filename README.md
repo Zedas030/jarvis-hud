@@ -10,6 +10,8 @@ Jarvis is a self-hosted voice assistant in the style of the Iron Man computer. Y
 
 The language model is the **Claude Code CLI** in subscription mode, so there is no API billing per token. To make the allowance last, a **local intent router** answers simple commands entirely without an LLM. Everything else runs as a **lean, stateless call** with its own short prompt and only the tools the request really needs.
 
+**New in V2.0: Jarvis runs on Linux.** It moved from the Windows PC to a small server and runs there around the clock as the service `jarvis.service`. The PC is needed only while you sit at it, and is then connected through the [PC agent](docs/installation.md). All changes are in the [releases](https://github.com/Zedas030/jarvis-hud/releases).
+
 <p align="center">
   <img src="docs/screenshots/hud.png" alt="Jarvis HUD, Sun path view" width="100%">
   <br>
@@ -54,7 +56,7 @@ The language model is the **Claude Code CLI** in subscription mode, so there is 
 <td valign="top"><img src="docs/assets/icons/shield.svg" width="24" height="24" alt=""><br><b>Controlled and honest</b><br>Action classes in code instead of the prompt, confirmation cards, protection against third-party instructions in mails and web pages, audit log, emergency stop, <code>localhost</code> only.</td>
 </tr>
 <tr>
-<td valign="top"><img src="docs/assets/icons/desktop.svg" width="24" height="24" alt=""><br><b>PC and Windows</b><br>Volume, apps, screen lock, window arranging, files and clipboard, screen text through local OCR. Spotify gets quieter while Jarvis listens or speaks.</td>
+<td valign="top"><img src="docs/assets/icons/desktop.svg" width="24" height="24" alt=""><br><b>Server and PC</b><br>Runs 24/7 on Linux. The Windows PC joins through the PC agent: volume, apps, screen lock, window arranging, files and clipboard, screen text through local OCR. Spotify gets quieter while Jarvis listens or speaks.</td>
 <td valign="top"><img src="docs/assets/icons/network.svg" width="24" height="24" alt=""><br><b>Home network</b><br>Pi, NAS, FRITZ!Box, UniFi, updates with an approval card, a watcher for new devices. <i>"Situation report"</i> sums up Uptime Kuma, the security centre and the energy loop.</td>
 </tr>
 </table>
@@ -115,7 +117,7 @@ More, including personality profiles, Windows control, 3D printer, updates, parc
 
 - **Fail-safe voice:** every provider is an adapter. If one is used up (credit, quota, invalid key), it is skipped until its reset, across restarts too. On a temporary error only the current sentence switches provider, without an audible break. The HUD shows the active provider with its remaining credit.
 - **Voice engine on the server:** Silero VAD, adaptive end of sentence with Whisper partial results, interrupting in 150 ms, carrying on at the start of the sentence when only "mhm" came. Metrics per turn for Grafana, tuning in `config/voice.yaml`.
-- **Local first:** speech recognition with Whisper (`large-v3-turbo` on the GPU) and the GPU voice run offline. Quieter from 9 pm, whispered during quiet hours.
+- **Local first:** speech recognition with Whisper (`large-v3-turbo` on the PC's GPU, `small` on the server's CPU) and the local voice run offline; cloud recognition through Groq (`WHISPER_CLOUD_FALLBACK`) is optional. Quieter from 9 pm, whispered during quiet hours.
 - **Fallback mode:** if the Claude allowance is used up or a call breaks off, the first available stage of **Groq → Gemini → Ollama** answers, with the same Jarvis tools and confirmation cards. Gemini never sees mail, calendar or health.
 
 Details, measurements and the tuning log: [Voice and voice engine](docs/voice.md).
@@ -203,6 +205,9 @@ The rules in detail: [Security model](docs/security.md) and [SECURITY.md](SECURI
 | `tts_chain.py` · `local_tts_server.py` | Speech output chain with adapters, local GPU voice in its own environment |
 | `scheduler.py` · `watchers.py` · `events.py` | Timers, alarms, reminders; rules for notices by himself; push channel to the HUD |
 | `fallback_llm.py` | Fallback mode: replacement chain Groq → Gemini → Ollama with the Jarvis tools |
+| `pc_link.py` · `agent/pc_agent.py` | Server and PC: marked functions run on the PC; when it is off, Jarvis says so |
+| `soundbar.py` · `voice_match.py` · `heard_learn.py` | Voice on the soundbar, speaker check against TV and YouTube, learning from mishearings |
+| `memory_vec.py` · `day_digest.py` · `health_history.py` | Memory by meaning, day digests, health over months |
 | `policy.py` · `privacy.py` · `proposals.py` | Action classes, work topic filter, suggestions with a card |
 | `ui/` | HUD (vanilla JS, 3D knowledge graph without dependencies), 19 layouts per device |
 
@@ -210,31 +215,36 @@ The rules in detail: [Security model](docs/security.md) and [SECURITY.md](SECURI
 
 ## Quick start
 
-**Requirements:** Windows 11 · Python 3.12 · Node.js · a Claude subscription. Optional: NVIDIA GPU (CUDA 12.8) for Whisper `large-v3-turbo` and the local voice.
+**Requirements:** Linux (built for Ubuntu, works without a screen, microphone or graphics card) · Python 3.12 · Node.js · a Claude subscription. A Windows PC is optional: it joins through the PC agent. Running Jarvis on a Windows PC alone still works.
 
-```powershell
-# 1  Install Claude Code and sign in (subscription, no API key)
-npm.cmd install -g @anthropic-ai/claude-code
-claude auth login
+```bash
+# 1  Packages, install Claude Code and log in (subscription, no API key)
+sudo apt install ffmpeg git rsync adb nodejs npm
+sudo npm install -g @anthropic-ai/claude-code
+claude                      # log in once; open the link in a browser on another device
 
-# 2  Python environment
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-# with an NVIDIA GPU also: -r requirements-gpu.txt · on the Windows PC: -r requirements-windows.txt
+# 2  Python environment (uv: https://docs.astral.sh/uv/)
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
 
 # 3  Configuration
-copy .env.example .env                      # fill in the values
-copy config\home.example.json config\home.json   # fill in the HA entity ids (optional)
-mkdir vault\Memories
+cp .env.example .env && nano .env                          # fill in your values
+cp config/home.example.json config/home.json               # your HA entity ids (optional)
+mkdir -p vault/Memories
 
-# 4  Start
-start-jarvis.bat
+# 4  Install as a service: starts at boot, comes back after a crash
+deploy/install-service.sh
+deploy/install-backup.sh                                   # optional: nightly backup
 ```
 
-All settings are commented in [`.env.example`](.env.example); personal data belongs only in `.env` and `config/*.json`, both in `.gitignore`. Autostart, local voices (Piper, Chatterbox on the GPU), the table of settings, and development and diagnosis: [Installation and configuration](docs/installation.md).
+The server's `.env` needs at least `JARVIS_PC=off` (no PC) or `JARVIS_PC=remote` (with the PC agent), `JARVIS_OPEN=0` and `WHISPER_LOCAL_DEVICE=cpu`. Then check `systemctl status jarvis`; the HUD is at `http://localhost:8720` (from the PC through the agent's SSH tunnel, on the go through Tailscale).
 
-```powershell
-.venv\Scripts\python.exe -m unittest discover -s tests      # all tests: without house, Claude, network and sound
+**Connect a Windows PC (optional):** `powershell -ExecutionPolicy Bypass -File scripts\install-pc-agent.ps1`. The agent opens an SSH tunnel to the server; the PC itself opens no port. **Windows only, no server:** steps 1 to 3 as in [Installation](docs/installation.md#quick-start), start with `start-jarvis.bat`.
+
+Every setting is explained in [`.env.example`](.env.example); personal data belongs only in `.env` and `config/*.json`, both in `.gitignore`. Server, PC agent, local voices (Piper, Chatterbox on the GPU), the settings table, development and diagnostics: [Installation and configuration](docs/installation.md).
+
+```bash
+.venv/bin/python -m unittest discover -s tests      # all tests: no house, Claude, network or sound
 ```
 
 ## Secrets
@@ -250,9 +260,12 @@ The repo contains no real keys, passwords or addresses. All access is optional. 
 | Home Assistant: `HA_URL`, `HA_TOKEN`, `HA_MCP_URL` | `.env`; entities for dashboard, rooms and devices in `config/home.json`, the proactive mode's switches and sources in `config/proactive.yaml` (no secrets there) |
 | Mail and calendar: `ICLOUD_USER`, `ICLOUD_APP_PASSWORD`, `MAIL_IMAP_HOST`, `MAIL_USER`, `MAIL_PASSWORD` | `.env`, for iCloud an app-specific password |
 | Home network: `PIHOLE_URL`, `PIHOLE_PASSWORD`, `PROMETHEUS_URL`, `KUMA_URL`, `SYNOLOGY_*`, `UNIFI_*`, `JELLYFIN_*`, `PAPERLESS_*`, `JARVIS_PI_HOST`, `JARVIS_PI_USER` | `.env` |
+| Server and PC: `JARVIS_SERVER_SSH`, `JARVIS_PC_TOKEN` | `.env` on server and PC (same token on both); the SSH key stays in `~/.ssh` |
 | Other: `DHL_API_KEY`, `GARMIN_EMAIL`, `GARMIN_PASSWORD`, `JARVIS_SPOTIFY_CLIENT_ID` | `.env`; then sign in to Spotify once with `scripts\spotify_login.py` |
 
 **Changing or rotating a secret:** create the new key or password at the provider (or a new long-lived token in Home Assistant under *Profile → Security*), replace the value in `.env`, restart Jarvis (**⟳ Restart** in the HUD reads `.env` again), then revoke the old key at the provider. The Spotify refresh token is stored in `config/spotify_token.json` after the login; delete that file and run `scripts\spotify_login.py` again to replace it. The HUD token for the browser is created anew at every start and needs no rotation; paired iPhones and iPads can be removed under **Devices**.
+
+On the server a changed `.env` takes effect after `sudo systemctl restart jarvis`. `JARVIS_PC_TOKEN` is a random value of your own (`openssl rand -hex 32`): change it on server and PC together, then restart both.
 
 For publication, personal values were replaced like this:
 
@@ -270,7 +283,7 @@ A snapshot of the monitoring page and the Pi docs (German, with the same placeho
 
 ## On the go: iPhone, iPad, phone
 
-The PC stays the brain. iPhone and iPad connect through **Tailscale** over HTTPS, from anywhere and without an open port in the router: `JARVIS_REMOTE=1`, once `tailscale serve --bg 8721`, then add the address to the Home Screen on the device and pair it with a six-digit code. The iPad shows its own room display with tiles (weather, house, energy, tokens), the iPhone the HUD in portrait; tapping the microphone switches live on, holding it is push-to-talk. Suggestions when you leave the flat and before you set off come to the phone with **yes/no buttons** (Home Assistant app), and the answer counts like the card. Step-by-step setup: [Usage → On the go](docs/usage.md#on-the-go-iphone-and-ipad).
+The server is the brain and always on. iPhone and iPad connect through **Tailscale** over HTTPS, from anywhere and without an open port in the router: `JARVIS_REMOTE=1`, once `tailscale serve --bg 8721`, then add the address to the Home Screen on the device and pair it with a six-digit code. The iPad shows its own room display with tiles (weather, house, energy, tokens), the iPhone the HUD in portrait; tapping the microphone switches live on, holding it is push-to-talk. Suggestions when you leave the flat and before you set off come to the phone with **yes/no buttons** (Home Assistant app), and the answer counts like the card. Step-by-step setup: [Usage → On the go](docs/usage.md#on-the-go-iphone-and-ipad).
 
 ## Project structure
 
@@ -285,6 +298,8 @@ The PC stays the brain. iPhone and iPad connect through **Tailscale** over HTTPS
 │  ├─ voice/           voice_engine · voice_ws · voice_vad · tts_chain · local_tts_server · wakeword · sonos · alexa_voice
 │  ├─ llm/             fallback_llm · resources
 │  └─ watch/           watchers · briefing · weekly_review · energy_coach · departure · weather_alerts · wellbeing …
+├─ agent/              pc_agent: connects the Windows PC to the server over SSH
+├─ deploy/             systemd service and nightly backup, install scripts
 ├─ ui/                 HUD: index.html · app.js · voice-client.js · graph.js · styles.css · pair.html
 ├─ config/             *.example.json (your own files stay local) · voice.yaml
 ├─ docs/               handbook in chapters · screenshots/

@@ -1,6 +1,6 @@
 # CLAUDE.md — working on JARVIS
 
-JARVIS is an English-speaking voice assistant for one person on Windows 11. The brain is the
+JARVIS is an English-speaking voice assistant for one person, on a Linux server (Windows PC optional). The brain is the
 Claude Code CLI on a subscription; a local intent router answers simple commands with 0 tokens.
 Read `ARCHITECTURE.md` for the module map and `SECURITY.md` before touching tools or permissions.
 
@@ -11,6 +11,13 @@ start-jarvis.bat                                            # supervisor + serve
 .venv\Scripts\python.exe -m unittest discover -s tests      # all tests, no network, no Claude, no house
 .venv\Scripts\python.exe -m unittest tests.test_policy -v   # one file
 ```
+
+**Jarvis runs on the Ubuntu server, not on the PC** (`JARVIS_SERVER_SSH` in `.env`, folder `~/jarvis-hud`, service
+`jarvis.service`). The PC checkout is where the code is developed and where the PC agent runs (`agent/pc_agent.py`,
+autostart). After changing code: `bash scripts/deploy-server.sh` (add `--restart` to load it at once). Live data -
+`.env`, `config/`, `vault/`, `state.json`, `logs/` - is the server's; change it over ssh. Do not start
+`start-jarvis.bat` on the PC then. Tests run on both:
+`ssh <server> 'cd jarvis-hud && .venv/bin/python -m unittest discover -s tests'`. Details: `docs/installation.md`.
 
 A running Jarvis restarts itself when its code changes. For a throwaway instance use another
 port and state file (see `docs/installation.md`, "Development and diagnosis"); `JARVIS_RUNTIME=mock` avoids Claude calls.
@@ -46,7 +53,13 @@ port and state file (see `docs/installation.md`, "Development and diagnosis"); `
   logged in the learning log, removable with memory_forget). A third one, chosen by the user on 2026-11-19:
   `sonos_queue.py` adds Spotify's queue behind the song the HA automation "Jarvis: music follows me" just moved
   onto the bedroom Sonos (event `jarvis_music_sonos`; only that speaker's queue, never start/stop/volume,
-  logged in the HA logbook, `JARVIS_SONOS_QUEUE=0` turns it off). Do not widen any of them without asking.
+  logged in the HA logbook, `JARVIS_SONOS_QUEUE=0` turns it off); since 2026-11-27 also the way back: when HA
+  brings that song alone onto the living-room soundbar (event `jarvis_music_living_room`), Jarvis plays the same
+  track at the same second inside the playlist that played before (only that track, never another song). A fourth
+  one, chosen by the user on 2026-11-23: a router wording Claude resolved twice to the same devices goes live without
+  a card when `skill_factory.check` passes, and the user's own words (`learning` -> `words`, "tunes" -> "music") hold once
+  said or once Claude saw them twice (`JARVIS_SKILL_AUTO=0` brings the card back). Do not widen any of them without
+  asking.
 - Jarvis never edits his own code at runtime.
 - Never set `ANTHROPIC_API_KEY`; personal data lives only in `.env`, `config/*.json` (not the
   examples), `vault/`, `logs/`, `backups/`, `state.json` — all ignored by git.

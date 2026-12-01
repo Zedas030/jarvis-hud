@@ -46,6 +46,12 @@
       "name": "dryer",
       "article": "the ",
       "power": "sensor.dryer_power"
+    },
+    {
+      "name": "Dishwasher",
+      "article": "the ",
+      "power": "sensor.dishwasher_power",
+      "in_ha": true
     }
   ],
   "device_aliases": {
@@ -92,5 +98,9 @@
         "binary_sensor.bathroom_presence"
       ]
     }
+  },
+  "metering_only": {
+    "_comment": "Sockets that only measure consumption: Jarvis never switches them. Value = the device that is controlled instead",
+    "switch.air_purifier_plug": "fan.air_purifier"
   }
 }

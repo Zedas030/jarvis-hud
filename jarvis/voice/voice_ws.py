@@ -128,7 +128,7 @@ def _serve(shared):
                 elif t == "say":
                     session.say(str(ev.get("text") or ""))
                 elif t == "stop":
-                    session.stop(str(ev.get("why") or "Stopp"))
+                    session.stop(str(ev.get("why") or "stop"))
                 elif t == "ptt":
                     session.ptt_on() if ev.get("on") else session.ptt_off()
                 else:

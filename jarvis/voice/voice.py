@@ -89,7 +89,13 @@ def describe_stt():
     if kind == "elevenlabs":
         return f"ElevenLabs Scribe ({EL_STT_MODEL})"
     if kind == "local":
-        return f"Whisper lokal ({_WHISPER.get('name') or LOCAL_STT_MODEL}, kostenlos, offline)"
+        if pc_gpu_stt():
+            return (f"Whisper on the PC's graphics card ({LOCAL_STT_GPU_MODEL}); with the PC off: "
+                    + (f"Groq ({GROQ_STT_MODEL}), else " if cloud_stt_ready() else "")
+                    + f"{LOCAL_STT_MODEL} on the server")
+        if cloud_stt_ready():
+            return f"Whisper at Groq ({GROQ_STT_MODEL}), the PC is off; without internet {LOCAL_STT_MODEL} on the server"
+        return f"Whisper local ({_WHISPER.get('name') or LOCAL_STT_MODEL}, free, offline)"
     return "browser speech recognition"
 
 
@@ -169,21 +175,21 @@ def describe():
         import tts_chain
         usable = [tts_chain.LABELS.get(n, n) for n in tts_chain.CHAIN
                   if n in tts_chain.ADAPTERS and tts_chain.ADAPTERS[n].configured()]
-        return "Kette: " + " → ".join(usable)
+        return "Chain: " + " → ".join(usable)
     kind = tts_kind()
     if kind == "fish":
         return f"Fish Audio · {MODEL}" + (f" · {VOICE_ID[:8]}…" if VOICE_ID else " · default voice")
     if kind == "elevenlabs":
         return f"ElevenLabs · {EL_MODEL} · {EL_VOICE[:8]}…"
     if kind == "edge":
-        return f"Microsoft Neural · {EDGE_VOICE} (kostenlos)"
+        return f"Microsoft Neural · {EDGE_VOICE} (free)"
     return "browser speechSynthesis (add FISH_AUDIO_API_KEY or ELEVENLABS_API_KEY for real voice)"
 
 
 def short_name():
     if os.environ.get("TTS_CHAIN", "").strip():
         import tts_chain
-        return tts_chain.status().get("active_label") or "Kette"
+        return tts_chain.status().get("active_label") or "Chain"
     return {"fish": "Fish Audio", "elevenlabs": "ElevenLabs", "edge": "Microsoft"}.get(tts_kind(), "browser")
 
 
@@ -366,7 +372,7 @@ _WHISPER = {"model": None, "busy": 0, "last_use": 0.0}
 _WHISPER_LOCK = __import__("threading").Lock()
 
 # Whisper "hears" these in silence or noise (subtitle credits it was trained on).
-_GHOSTS = re.compile(
+_GHOST_TEXT = re.compile(
     r"subtitles by|amara\.org|thanks? (you )?for watching|please subscribe|see you (in the )?next (time|video)|"
     r"copyright|^(thank you|thanks|bye|yes|uh|um|hm+)\W*$", re.I)
 
@@ -467,22 +473,203 @@ def _decode_16k(audio):
     return np.concatenate(out).astype(np.float32) / 32768.0
 
 
+# ── Whisper on the PC's graphics card ─────────────────────────
+# Jarvis on the server has no GPU. While the user's PC is on, its agent (agent/pc_agent.py) runs
+# the big model on the graphics card and the server only sends the audio; PC off, asleep or too slow:
+# the server's own CPU model takes the same clip. Same prompt, same hot words, same filters.
+PC_STT_TIMEOUT = float(os.environ.get("JARVIS_PC_STT_TIMEOUT", "8") or 8)
+
+
+def pc_gpu_stt():
+    """Jarvis runs on the server and the PC is on with Whisper on its graphics card."""
+    import pc_link
+    return pc_link.REMOTE and bool(pc_link.state("stt_gpu", False))
+
+
+def _whisper_pcm(pcm16, beam, vad, prompt, drop_ghosts=False):
+    """Raw 16 kHz mono 16-bit PCM -> text, on this machine's model."""
+    import time as _t
+    import numpy as np
+    audio = np.frombuffer(pcm16[: len(pcm16) - len(pcm16) % 2], dtype=np.int16).astype(np.float32) / 32768.0
+    _WHISPER["busy"] += 1
+    try:
+        segs, _ = _fw_model().transcribe(audio, language=LOCAL_STT_LANG, beam_size=int(beam),
+                                         vad_filter=bool(vad), condition_on_previous_text=False,
+                                         initial_prompt=prompt or None,
+                                         hotwords=LOCAL_STT_HOTWORDS or None)
+        if drop_ghosts:
+            import voice_stt
+            return " ".join(s.text.strip() for s in segs if not voice_stt._ghost_segment(s)).strip()
+        return " ".join(s.text.strip() for s in segs).strip()
+    finally:
+        _WHISPER["busy"] -= 1
+        _WHISPER["last_use"] = _t.time()
+
+
+# ── Whisper in the cloud, between the PC's graphics card and this machine's CPU ──
+# A server without a GPU only runs the small model in time, and that hears noticeably worse. With
+# WHISPER_CLOUD_FALLBACK=groq a finished sentence goes to Groq's large-v3-turbo instead while the PC is
+# off. Off by default: the recording leaves the house (data_flows.py, row groq_stt). No answer within
+# WHISPER_CLOUD_TIMEOUT, no key, no internet: this machine's own model takes the same clip.
+CLOUD_STT = os.environ.get("WHISPER_CLOUD_FALLBACK", "").strip().lower()
+CLOUD_STT_TIMEOUT = float(os.environ.get("WHISPER_CLOUD_TIMEOUT", "5") or 5)
+GROQ_STT_MODEL = os.environ.get("WHISPER_GROQ_MODEL", "whisper-large-v3-turbo").strip()
+GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+_CLOUD_STT = {"down_until": 0.0, "last": ""}     # after a failure the cloud is skipped for a minute
+# What Groq is primed with. The local model gets the vocabulary as a comma list plus hotwords and cuts
+# silence with its own VAD; Groq got the same list on the raw clip and, with the PC off (2026-11-25 in the
+# bedroom), answered in lists of invented words and "Good day" for "Good night". Measured 2026-11-26 on the
+# server (synthetic commands with room noise): list prompt 4 of 6 right ("musicals" for "music off"), a
+# spoken-style sentence on the speech-only clip 6 of 6.
+CLOUD_STT_PROMPT = os.environ.get(
+    "WHISPER_CLOUD_PROMPT",
+    "Jarvis, good night. Lights on, TV on, music off, turn the TV on in the bedroom.").strip()
+CLOUD_STT_VAD = os.environ.get("WHISPER_CLOUD_VAD", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cloud_prompt(vocabulary):
+    """The fixed command sentence, then the names from the house (rooms, aliases) in one short tail —
+    not the whole jargon list, which made Whisper continue a list instead of hearing a sentence."""
+    import voice_stt
+    names = [n for n in voice_stt.home_names() if n.lower() not in CLOUD_STT_PROMPT.lower()][:14]
+    tail = ", ".join(names)
+    return f"{CLOUD_STT_PROMPT} {tail}." if tail else CLOUD_STT_PROMPT
+
+
+CLOUD_VAD_THRESHOLD = float(os.environ.get("WHISPER_CLOUD_VAD_THRESHOLD", "0.3") or 0.3)
+
+
+def _speech_only(pcm16):
+    """The clip without the silence and room noise before the first and after the last word (Silero VAD,
+    the same that faster-whisper uses locally); the pauses in between stay, so no word is cut. When the VAD
+    hears no speech the whole clip goes: on 2026-11-26 a short answer to a follow-up question (0.7 s of
+    speech by the satellite's own VAD) was thrown away unheard at the default threshold."""
+    try:
+        import numpy as np
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+    except Exception:  # noqa: BLE001 — no faster-whisper here: send the clip as it is
+        return pcm16
+    a = np.frombuffer(pcm16[: len(pcm16) - len(pcm16) % 2], dtype=np.int16)
+    stamps = get_speech_timestamps(a.astype(np.float32) / 32768.0,
+                                   VadOptions(threshold=CLOUD_VAD_THRESHOLD, min_speech_duration_ms=100,
+                                              min_silence_duration_ms=500, speech_pad_ms=400))
+    if not stamps:
+        return pcm16
+    return a[stamps[0]["start"]:stamps[-1]["end"]].tobytes()
+
+
+def _cloud_pause(err):
+    """Seconds to leave Groq alone after a failure: its own Retry-After on a rate limit (free tier:
+    20 clips a minute), else a minute."""
+    try:
+        if getattr(err, "code", None) == 429:
+            return max(5.0, min(60.0, float(err.headers.get("retry-after") or 20)))
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return 60.0
+
+
+def cloud_stt_ready():
+    import time as _t
+    return (CLOUD_STT == "groq" and bool(os.environ.get("GROQ_API_KEY", "").strip())
+            and _t.time() >= _CLOUD_STT["down_until"])
+
+
+def _whisper_groq(pcm16, prompt, drop_ghosts=False):
+    """Raw 16 kHz mono 16-bit PCM -> text from Groq's hosted Whisper. Raises on any failure."""
+    import io
+    import types
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(pcm16[: len(pcm16) - len(pcm16) % 2])
+    fields = {"model": GROQ_STT_MODEL, "response_format": "verbose_json", "temperature": "0"}
+    if LOCAL_STT_LANG:
+        fields["language"] = LOCAL_STT_LANG
+    if prompt:
+        fields["prompt"] = prompt[:800]          # Groq cuts the prompt at 224 tokens
+    boundary = "----jarvis" + os.urandom(8).hex()
+    parts = []
+    for k, v in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.wav"\r\n'
+                 f'Content-Type: audio/wav\r\n\r\n'.encode() + buf.getvalue() + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        GROQ_STT_URL, data=b"".join(parts), method="POST",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}", "user-agent": "jarvis-hud",
+                 "authorization": f"Bearer {os.environ.get('GROQ_API_KEY', '').strip()}"})
+    with urllib.request.urlopen(req, timeout=CLOUD_STT_TIMEOUT) as r:
+        data = json.loads(r.read())
+    segs = data.get("segments")
+    if not isinstance(segs, list) or not segs:
+        return (data.get("text") or "").strip()
+    if drop_ghosts:
+        import voice_stt
+        segs = [s for s in segs if not voice_stt._ghost_segment(types.SimpleNamespace(
+            no_speech_prob=s.get("no_speech_prob", 0), avg_logprob=s.get("avg_logprob", 0),
+            compression_ratio=s.get("compression_ratio", 0)))]
+    return " ".join((s.get("text") or "").strip() for s in segs).strip()
+
+
+def whisper_run(pcm16, beam, vad, prompt, drop_ghosts=False):
+    """The one way to Whisper for everything that listens (HUD clips, the engine, /api/hear):
+    the PC's graphics card while the PC is on, else the cloud if the user chose one, else this machine."""
+    if pc_gpu_stt():
+        import pc_link
+        try:
+            _CLOUD_STT["last"] = "pc"
+            return pc_link.call("voice.whisper_pcm", bytes(pcm16), beam, vad, prompt, drop_ghosts,
+                                timeout=PC_STT_TIMEOUT)
+        except (pc_link.Offline, pc_link.Failed) as e:
+            print(f"  Whisper on the PC not reachable, the server listens itself: {str(e)[:100]}", flush=True)
+    if int(beam) > 1 and cloud_stt_ready() and len(pcm16) >= 16000:      # finished sentences only, never partials
+        import time as _t
+        try:
+            speech = _speech_only(pcm16) if CLOUD_STT_VAD else pcm16
+            if not speech:
+                _CLOUD_STT["last"] = "groq"
+                return ""                              # only noise: nothing to invent a sentence from
+            text = _whisper_groq(speech, _cloud_prompt(prompt), drop_ghosts)
+            _CLOUD_STT["last"] = "groq"
+            return text
+        except Exception as e:  # noqa: BLE001 — limit, timeout, no internet: the own model is always there
+            _CLOUD_STT["down_until"] = _t.time() + _cloud_pause(e)
+            print(f"  Groq Whisper not reachable, the server listens itself: {str(e)[:100]}", flush=True)
+    _CLOUD_STT["last"] = "local"
+    return _whisper_pcm(pcm16, beam, vad, prompt, drop_ghosts)
+
+
+def warm_stt():
+    """Have the model loaded before the clip arrives: the PC's while it is on, else this machine's."""
+    if pc_gpu_stt():
+        import pc_link
+        pc_link.notify("voice.warm_stt")
+        return
+    if _WHISPER.get("model") is None and local_stt_available():
+        __import__("threading").Thread(target=_fw_model, daemon=True, name="hear-warm").start()
+
+
+def _register_pc():
+    import pc_link
+    pc_link.REGISTRY["voice.whisper_pcm"] = _whisper_pcm
+    pc_link.REGISTRY["voice.warm_stt"] = warm_stt
+
+
+_register_pc()
+
+
 def transcribe_whisper_local(audio):
     pcm = _decode_16k(audio)
     if pcm.size < 16000 * 0.3:
         return ""
-    import time as _t
-    _WHISPER["busy"] += 1
-    try:
-        segs, _ = _fw_model().transcribe(pcm, language=LOCAL_STT_LANG, beam_size=LOCAL_STT_BEAM,
-                                              vad_filter=True, condition_on_previous_text=False,
-                                              initial_prompt=LOCAL_STT_PROMPT or None,
-                                              hotwords=LOCAL_STT_HOTWORDS or None)
-        text = " ".join(s.text.strip() for s in segs).strip()
-    finally:
-        _WHISPER["busy"] -= 1
-        _WHISPER["last_use"] = _t.time()
-    if not text or _GHOSTS.search(text) and len(text) < 60:
+    import numpy as np
+    pcm16 = np.clip(np.rint(pcm * 32768.0), -32768, 32767).astype(np.int16).tobytes()
+    text = whisper_run(pcm16, LOCAL_STT_BEAM, True, LOCAL_STT_PROMPT, False)
+    if not text or _GHOST_TEXT.search(text) and len(text) < 60:
         return ""
     return text if len(re.sub(r"\W", "", text)) >= 2 else ""
 

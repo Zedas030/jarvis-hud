@@ -142,7 +142,7 @@ def _cool_down(name, seconds, why):
     _COOL[name] = {"until": time.time() + max(30, min(seconds, 6 * 3600)), "why": why}
     import metrics
     metrics.counter("fallback_cooldowns_total", provider=name, why=why.split(" ", 1)[0])
-    log.warning("%s pausiert %d s: %s", name, int(_COOL[name]["until"] - time.time()), why)
+    log.warning("%s paused for %d s: %s", name, int(_COOL[name]["until"] - time.time()), why)
 
 
 def _retry_seconds(err, body):
@@ -363,7 +363,7 @@ def _turn(name, messages, tools, mcp, usage, model=None):
             result = run_tool(mcp, tname, args) if tname in allowed else f"Unknown tool {tname}."
             usage["tool_result_chars"] += len(result)
             yield dict(t="tool", phase="result", ok=not result.startswith(("Tool error", "Confirmation")),
-                       name=f"mcp__jarvis__{tname}")
+                       name=f"mcp__jarvis__{tname}", text=str(result)[:300])
             messages.append({"role": "tool", "tool_call_id": c.get("id") or f"call_{rnd}_{i}",
                              "name": tname, "content": result})
 

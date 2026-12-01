@@ -177,6 +177,20 @@ class Airing(unittest.TestCase):
         muggy = airing.advice(rooms, {"temp": 24, "rh": 70})[0]
         self.assertFalse(muggy[4])
 
+    def test_questions_about_humidity_go_to_claude(self):
+        """2026-11-27: "Can I get the humidity down if I turn the heating on?" got the figures."""
+        import briefing
+        with unittest.mock.patch.object(briefing, "_ha_states", return_value=list(
+                {"entity_id": k, **v} for k, v in self.STATES.items())), \
+                unittest.mock.patch.object(airing, "outside", return_value={"temp": 4, "rh": 90}):
+            for q in ("can i get the humidity in a room down if i turn the heating on",
+                      "does the humidity go down when i turn the heating on",
+                      "why is the humidity so high",
+                      "quick question i have fairly high humidity in my flat what can i do about it"):
+                self.assertIsNone(airing.handle(f" {q} "), q)
+            for q in ("how high is the humidity", "should i air the rooms", "how humid is it in the bedroom"):
+                self.assertTrue(airing.handle(f" {q} "), q)
+
     def test_wet_days(self):
         now = dt.datetime(2026, 11, 10, 12, 0).astimezone()
         series = [(now - dt.timedelta(days=4), 70.0)]

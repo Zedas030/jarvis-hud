@@ -26,6 +26,8 @@ _ASK = re.compile(r"\b(why|how come|who)\b.*\b(on|off|turned|switched|went|came|
 
 def _get(path):
     import briefing
+    if not briefing.HA_TOKEN:       # never ask without a token: HA counts that as a failed login
+        raise urllib.error.URLError("HA_TOKEN is empty")
     req = urllib.request.Request(briefing.HA_URL + path, headers={"Authorization": f"Bearer {briefing.HA_TOKEN}"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read() or b"[]")

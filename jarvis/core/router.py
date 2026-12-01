@@ -80,7 +80,8 @@ GROUP_RULES = [
     ("homelab", r"\b(restore[ -]?probe|restore test|backup[ -]?test|update[ -]?airlock|container[ -]?update|"
                 r"detective|unusual|placement advisor|zigbee|homelab tools?|pi tools?)"),
     ("health", r"\b(sleep|slept|steps|pulse|heart rate|garmin|body ?battery|stress|fitness|training|run\b|running|"
-               r"ate\b|eaten|dinner|alcohol|beer\b|wine\b|review|weekly review)"),
+               r"ate\b|eaten|dinner|alcohol|beer\b|wine\b|review|weekly review|monthly review|health\b|"
+               r"resting (heart|pulse)|hrv|heart rate variab|deep sleep|recovery)"),
     ("music", r"\b(music|spotify|song|track|playlist|album|play\b)"),
     ("weather", r"\b(weather|forecast|sun\b|sunny|sunshine|uv\b|uv-|rain|raining|umbrella|snow|snowing|thunder|"
                 r"storm|wind\b|windy|fog|frost|icy|temperature(?! in)|degrees outside|how warm|how cold|"
@@ -135,8 +136,17 @@ SMART_HINTS = re.compile(
     r"code|program|calculate|strategy|optimi[sz]|evaluate|assess|what do you think|in detail|detailed|exactly)", re.I)
 
 
+def _his_words(n):
+    """His own words replaced by the ones the rules know ("tunes" → "music"), see learning.apply_words."""
+    try:
+        import learning
+        return learning.apply_words(n)
+    except Exception:  # noqa: BLE001 — better his words as said than no answer
+        return n
+
+
 def llm_route(message, ha_full=False):
-    n = _norm(message)
+    n = _his_words(_norm(message))
     groups = ["memory"]                     # remembering works in every turn
     for name, pat in GROUP_RULES:
         if re.search(pat, n):
@@ -217,6 +227,48 @@ def _sun(n):
     if rise:
         return _say(f"Sunrise {when} at {up}, {_sir()}.", f"The sun rises {when} at {up}, {_sir()}.")
     return _say(f"Sunset {when} at {down}, {_sir()}.", f"The sun sets {when} at {down}, {_sir()}.")
+
+
+def _room_temp(n):
+    """"How warm is it in the living room?" got the weather outside (found 2026-11-25): with a room (or "inside",
+    "here") the thermostats of that room answer — the room's temperature and what the heating is set to."""
+    if not _has(n, "how warm", "how cold", "how hot", "temperature", "how many degrees"):
+        return None
+    if _has(n, "outside", "outdoors", "weather", "tomorrow", "rain", "set\\b", "make", "turn", "to \\d"):
+        return None
+    import jarvis_profile
+    groups = jarvis_profile._load_home().get("climate_groups") or {}
+    room = next((r for r in groups if re.search(r"\b" + re.escape(r.lower()) + r"\b", n)), None)
+    if not room and _has(n, "inside", "indoors", "here\\b", "(this|my|the) room\\b", "flat\\b", "apartment", "at home"):
+        import whereabouts
+        here = whereabouts.room() or ""
+        room = next((r for r in groups if r.lower() == here.lower()), None)
+    if not room:
+        return None
+    import jarvis_mcp
+    temps, targets, heating = [], [], False
+    for eid in groups[room]:
+        try:
+            s = jarvis_mcp._ha(f"/api/states/{eid}") or {}
+        except Exception:  # noqa: BLE001
+            continue
+        a = s.get("attributes") or {}
+        if a.get("current_temperature") is not None:
+            temps.append(float(a["current_temperature"]))
+        if a.get("temperature") is not None and s.get("state") not in ("off", "unavailable"):
+            targets.append(float(a["temperature"]))
+        heating = heating or a.get("hvac_action") == "heating"
+    if not temps:
+        return None
+
+    def num(x):
+        return f"{x:.1f}".removesuffix(".0")
+    text = f"{_in(room).capitalize()} it is {num(sum(temps) / len(temps))} degrees"
+    if targets:
+        text += f", the heating is set to {num(max(targets))}" + (" and heating right now" if heating else "")
+    else:
+        text += ", the heating is off"
+    return text + ", Sir."
 
 
 def _weather(n):
@@ -333,13 +385,22 @@ def _pi(n):
 
 
 MUSIC = [
-    (r"\b(pause|stop|halt|stop the music|music off)", "pause", "Paused"),
-    (r"\b(keep playing|resume|continue|music on|play music|play)\b", "play", "Playing"),
+    (r"\b(pause|stop|halt|stop the music|music off|(turn|switch|shut) off (the |my )?music)", "pause", "Paused"),
+    (r"\b(keep playing|resume|continue|music( \w+){0,3} (back on|on again)|play)\b", "play", "Playing"),
     (r"\b(next|skip)", "next", "Next track"),
     (r"\b(previous|go back|last (song|track))", "previous", "Previous track"),
     (r"\b(louder|volume up|turn (it|the music|the volume) up)", "volume_up", "Louder"),
     (r"\b(quieter|softer|volume down|turn (it|the music|the volume) down)", "volume_down", "Quieter"),
 ]
+
+
+# "Music on", "turn the music in the living room on", "switch on the music", "play some music", "put some music on".
+# "on" is also a preposition: "music on the Echo" names a device and is no plain "on".
+_MUSIC_ON = re.compile(
+    r"\bmusic(?: \w+){0,5} on(?= (?:please|now|jarvis|sir|in|here)\b| $)"
+    r"|\b(?:turn|switch|put) on(?: \w+){0,3} music\b"
+    r"|\b(?:play|start|put)(?: (?:me|us|the|some|a|bit|little|of|just|any))* music"
+    r"(?= (?:please|now|jarvis|sir|in|here|for (?:me|us)|on spotify)\b| $)")
 
 
 class _Quiet(str):
@@ -350,6 +411,23 @@ class _Quiet(str):
 
 def _quiet_if_done(text, *ok_starts):
     return _Quiet(text) if text and text.startswith(ok_starts) else text
+
+
+def music_heard(tool, text):
+    """True when Claude's `music` tool call did something he hears anyway, so the answer around it is shown,
+    not spoken — the same rule as _Quiet on the local route. "Musician." went to Claude, it started the liked
+    songs and said "Your liked songs are now playing in the living room, Sir." (2026-11-27: "I can hear that the
+    music is playing"). A stand-in speaker (“Living room” cannot be reached …), a miss or a question stays spoken."""
+    name = str(tool or "")
+    if not (name == "music" or name.endswith("__music")):
+        return False
+    text = " ".join(str(text or "").split())
+    if not text or text.startswith("“") or text.endswith("?"):
+        return False
+    if text.startswith(("Done", "Paused", "Stopped")):
+        return True
+    return bool(re.search(r"\b(is|are|keeps?)( now| already| still)? playing\b", text)) \
+        and not re.search(r"\b(not|cannot)\b", text)
 
 
 def _music_target(n):
@@ -388,8 +466,9 @@ def _liked(n):
     if _has(n, "why", "how come", "which", "what\b", "whats", "how many", "add", "save\b", "delete", "remove",
             "remember", "note\b"):
         return None                               # a question about the list, or changing it: Claude
-    if not re.search(r"\b(play\w*|hear|listen\w*|start\w*|put\w*|turn\w*|on)\b", n):
-        return None
+    if not re.search(r"\b(play\w*|hear|listen\w*|start\w*|put\w*|turn\w*|on)\b", n) \
+            and not (_music_target(n) and len(n.split()) <= 4):
+        return None                               # "Living room, liked songs." is a wish too (2026-11-22)
     import jarvis_mcp
     try:
         text = jarvis_mcp._music({"action": "liked", "room": _music_target(n) or ""})
@@ -399,13 +478,23 @@ def _liked(n):
 
 
 _ARTIST = re.compile(
-    r"^ (?:(?:please|jarvis|hey|okay|ok|can you|could you|would you)\s)*(?:play|put on|start|lets hear|let me hear)"
-    r"(?:\s(?:me|us|now|please))*"
-    r"\s(?:(?:all|all of|a few|some|the|any|more|a|every)\s)*"
-    r"(?:songs?|music|tracks?|stuff|hits|things?|something|anything)\s(?:by|from|by the artist|by the band|of)"
+    r"^ (?:(?:please|jarvis|hey|okay|ok|can you|could you|would you)\s)*"
+    # the verb may be missing: "Music by Zerbauer." went to a cold Claude for 16 s (2026-11-26) — but not
+    # with "something" or "stuff", that is everyday talk ("something from the shop")
+    r"(?:(?:play|put on|put|start|lets hear|let me hear)(?:\s(?:me|us|now|please))*\s"
+    r"(?:(?:all|all of|a few|some|the|any|more|a|every)\s)*"
+    r"(?:songs?|music|tracks?|stuff|hits|things?|something|anything)"
+    r"|(?:(?:all|all of|a few|some|any|more)\s)*(?:songs?|music|tracks?|hits))"
+    r"\s(?:by|from|by the artist|by the band|of)"
     r"\s(?P<artist>.+?)"
     r"(?:\s(?:in the|in|on the)\s(?P<room>\w+(?: room)?))?"
-    r"(?:\s(?:please|now|on spotify|via spotify|through spotify))* $")
+    r"(?:\s(?:on|please|now|on spotify|via spotify|through spotify))* $")
+
+
+# "music from earlier", "songs from Spotify", "songs from my phone" name no artist: Spotify would search for the word
+_NOT_ARTIST = {"my", "here", "this", "that", "earlier", "before", "yesterday", "today", "last", "recently", "lately",
+               "just", "spotify", "youtube", "phone", "pc", "me", "us", "him", "her", "it"}
+_NOT_ARTIST_THE = {"other", "list", "queue", "playlist", "phone", "pc", "radio"}      # "songs from the list"
 
 
 def _artist(n):
@@ -420,7 +509,9 @@ def _artist(n):
     except Exception:  # noqa: BLE001
         rooms = {}
     artist, room = m.group("artist").strip(), (m.group("room") or "").strip()
-    if any(re.search(r"\b" + re.escape(r) + r"\b", artist) for r in rooms) or artist.split()[0] in ("my", "here", "this", "that"):
+    first = artist.split()
+    if any(re.search(r"\b" + re.escape(r) + r"\b", artist) for r in rooms) or first[0] in _NOT_ARTIST \
+            or (first[0] == "the" and len(first) > 1 and first[1] in _NOT_ARTIST_THE):
         return None                               # "music from the bedroom to …", "songs from my list": Claude
     if room and room not in rooms:
         return None                               # "in the car", "in the kitchen" without a speaker: Claude decides
@@ -431,6 +522,10 @@ def _artist(n):
         return None
     # what he hears needs no announcement; a stand-in speaker ("“Living room” cannot be reached …") or a miss is said
     return _Quiet(text) if text and " is now playing" in text and not text.startswith("“") else text
+
+
+_MUSIC_STOP = re.compile(r"\b(pause\w*|pausing|stop\w*|halt)\b"
+                         r"|\b(?:turn|switch|shut)\w*(?: \w+)* off\b|\boff(?= (?:please|now|jarvis|in)\b| $)")
 
 
 def _music(n):
@@ -444,9 +539,36 @@ def _music(n):
     # "Can you turn the music down?" is still a request.
     if _has(n, "why", "how come") or (QUESTION.search(n) and not _has(n, "(can|could|would|will) you")):
         return None
+    # "… you cannot turn the music off right now when I tell you …" was taken as "music off" (2026-11-25):
+    # a sentence about the music with "not" in it is a complaint or a wish for Claude, no command
+    if re.search(r"\b(not|nothing|cannot|cant|dont|doesnt|didnt|wont|isnt|couldnt)\b", n) and len(n.split()) > 5:
+        return None
     # "Living room, louder" moved the music into the living room instead of turning it up (2026-11-17):
     # with louder/quieter the room only says where it plays, it is no move.
     target = None if re.search(r"\b(louder|quieter|softer)\b", n) else _music_target(n)
+    if target and _MUSIC_STOP.search(n) and not re.search(r"\b(to the|into|over)\b", n):
+        # "Bedroom, music off" / "Turn the music in the bedroom off" moved the music INTO the bedroom
+        # (found 2026-11-25): with a stop word the room only says where it plays — it is a pause
+        import jarvis_mcp
+        try:
+            result = jarvis_mcp._music({"action": "pause", "room": target})
+        except Exception:  # noqa: BLE001
+            return None
+        return _Quiet("Paused.") if str(result).startswith("Done") else result
+    if _MUSIC_ON.search(n) and re.search(r"\b(not|dont|never)\b", n):
+        return None                                # "don't play music" switches nothing on
+    moving = target and re.search(r"\b(from|out of|off the|to the|into|over|move\w*|playing|plays)\b", n)
+    if _MUSIC_ON.search(n) and not moving and not re.search(
+            r"\b(louder|quieter|softer|off|pause|stop|again|back|keep|resume|continue|by)\b", n):
+        # "music on" starts the liked songs (2026-11-23: only "liked songs on" did, "music on" pressed play
+        # on whatever Spotify had last); what already plays keeps playing or moves to the named room
+        import jarvis_mcp
+        try:
+            text = jarvis_mcp._music({"action": "on", "room": target or ""})
+        except Exception:  # noqa: BLE001
+            return None
+        return _quiet_if_done(text, "Your liked songs are", "Your liked songs keep", "The music is now playing",
+                              "The music is already playing")
     if target:
         import jarvis_mcp
         try:
@@ -490,27 +612,54 @@ def _aliases():
     return jarvis_profile._load_home().get("device_aliases") or {}
 
 
+_SATELLITE = re.compile(r"home_assistant_voice|respeaker|esp32_s3_box|_led_ring|_screen$|x1c_", re.I)
+
+
 def _devices():
     if _DEV["at"] > time.time() - 300:
         return _DEV["list"]
     import briefing
     aliases = _aliases()
-    out = []
+    import jarvis_mcp
+    meters = jarvis_mcp.metering_only()            # sockets that only measure: never a target ("air purifier off")
+    out, dead = [], []
     for s in briefing._ha_states():
         eid = s["entity_id"]
         dom = eid.split(".")[0]
+        if eid in meters:
+            continue
         name = (s.get("attributes", {}).get("friendly_name") or eid).strip()
         if dom not in ("light", "switch", "fan", "scene") or _CONFIG_WORDS.search(name):
             continue
         if dom == "switch" and (_INDICATOR_LED.search(name) or eid.endswith("_led")):
             continue                               # the status LED of a socket, not a lamp
-        if s.get("state") == "unavailable":
-            continue                               # a dead lamp must not tie with the live one
+        if _SATELLITE.search(eid):
+            continue                               # a satellite's LED ring or screen is no room light ("light brighter")
         base = set(_norm(name).split())
         alias = set(_norm(" ".join(aliases.get(eid) or [])).split())
-        out.append({"eid": eid, "dom": dom, "name": name, "base": base, "words": base | alias, "alias": alias})
-    _DEV.update(at=time.time(), list=out)
+        d = {"eid": eid, "dom": dom, "name": name, "base": base, "words": base | alias, "alias": alias}
+        # a dead lamp must not tie with the live one — but it is kept aside, see _dead_target
+        (dead if s.get("state") == "unavailable" else out).append(d)
+    _DEV.update(at=time.time(), list=out, dead=dead, dead_of=id(out))
     return out
+
+
+def _dead_target(n, hint, prefer, alive_best):
+    """The device n means when that one is offline right now, else None. "TV bedroom on" with the
+    bedroom plug unavailable switched on the living-room "TV" — the only live device with "tv" in its
+    name (2026-11-25, 23:27). Matched against all devices, dead ones included: if what wins is dead
+    (or the dead one is the room's and the live winner is not), the command is about the dead one."""
+    dead = (_DEV.get("dead") or []) if _DEV.get("dead_of") == id(_DEV["list"]) else []
+    if not dead:
+        return None
+    full = _match_devices(n, hint, _DEV["list"] + dead, prefer)
+    gone = [d for d in full if d in dead]
+    if not gone or len(gone) > 4:
+        return None
+    alive = [d for d in full if d not in dead]
+    if alive and alive == alive_best:
+        return None                                # a live device wins as clearly as before: switch it
+    return gone
 
 
 QUESTION = re.compile(r"^\s*(is|are|does|do|did|has|have|how|what|whats|which|why|"
@@ -575,6 +724,8 @@ def _home_state(n):
     hint = _hint(n)
     try:
         best = _match_devices(n, hint)
+        if hint == "light" and (not best or _generic(n, _devices())):
+            best = _lights_here(n, _devices()) or best   # "the light" = the lamp of the room he is in
         if not best or len(best) > 3:
             return None
         import briefing
@@ -801,6 +952,12 @@ def _home(n, room=None, force=None):
         here = [d for d in devs if d["dom"] == "light" and d["eid"] in prefer]
         if here:
             best = here
+    if force is None and not learned:
+        gone = _dead_target(n, hint, prefer, best)
+        if gone:
+            what = " and ".join(d["name"] for d in gone)
+            verb = "are" if len(gone) > 1 else "is"
+            return f"{what} {verb} not reachable right now, {_sir()}. Home Assistant gets no connection."
     lights = [d for d in devs if d["dom"] == "light"]
     if not best and hint == "light" and re.search(r"\ball\b", n) and lights and not pct:
         best = lights                              # "turn all the lights off"
@@ -811,8 +968,15 @@ def _home(n, room=None, force=None):
         if not scope["sure"]:
             # walking, or a radar ghost: ask only when the two rooms would mean different devices
             # (a learned wording means fixed devices: there the room changes nothing)
-            picks = set() if learned else {tuple(sorted(d["eid"] for d in _match_devices(n, hint, devs, room_scope.eids(r))))
-                                           for r in scope["candidates"]}
+            # — except a bare "light on": the learned "light" -> LED dates from when the LED was the only lamp,
+            # and walking into the bedroom it switched the living room (acceptance 2026-11-27)
+            room_lamps = service == "turn_on" and hint == "light" and _generic(n, devs)
+
+            def pick(r):
+                here = room_scope.eids(r)
+                lamps = [d["eid"] for d in devs if d["dom"] == "light" and d["eid"] in here] if room_lamps else []
+                return tuple(sorted(lamps or (d["eid"] for d in _match_devices(n, hint, devs, here))))
+            picks = set() if learned and not room_lamps else {pick(r) for r in scope["candidates"]}
             if len(picks - {()}) > 1:
                 return _ask_room(n, scope["candidates"], _home)
         elif service == "turn_on" and _generic(n, devs) and not any(d["eid"] in prefer for d in best):
@@ -833,6 +997,8 @@ def _home(n, room=None, force=None):
     if service == "turn_off" and any(d["dom"] != "light" and (PROTECTED_OFF.search(d["name"])
                                                                or PROTECTED_OFF.search(d["eid"])) for d in best):
         return None
+    if service == "turn_off" and any("printer" in (d["name"] + d["eid"]).lower() for d in best) and _printing():
+        return None                                # a print running: cutting its power is not a quick command
     import jarvis_mcp
     done = []
     for d in best:
@@ -863,6 +1029,63 @@ def _ask_choice(n, devs):
     _CHOICE.update(n=n, devs=devs, at=time.time(), yes=False)
     names = [d["name"] for d in devs]
     return f"Do you mean {', '.join(names[:-1])} or {names[-1]}, {_sir()}? Or both?".replace(", ?", "?")
+
+
+def _printing():
+    """The 3D printer is busy (or its state unknown): then its socket is left to Claude and the user."""
+    try:
+        import briefing
+        import printer
+        p = printer.find(briefing._ha_states())
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(p) and p.get("status") in printer.BUSY
+
+
+def _lights_here(n, devs):
+    """The lamps meant by a bare "light": the room named, else the room he is in (if sure), else the one lamp on."""
+    lights = [d for d in devs if d["dom"] == "light"]
+    words = {w for w in n.split() if w not in _FILLER and len(w) > 1} - set(_DOMAIN_WORDS) - {"room"}
+    named = [d for d in lights if d["words"] & words]
+    if named:
+        return named
+    scope = _scope(n)
+    if scope and scope["sure"]:
+        import room_scope
+        here = room_scope.eids(scope["room"])
+        return [d for d in lights if d["eid"] in here]
+    return []
+
+
+# "light brighter", "make the lights darker" without a lamp switched just before (2026-11-22: Claude, 4 calls, 11 s)
+_IN_ROOM = r"(?: in (?:the )?\w+(?: room)?)?"
+_BRIGHT = re.compile(r"^ (?:(?:jarvis|please|can you|could you|make|turn|set|get|the|my|a|bit|little|some|much) )*"
+                     r"(?:(?:\w+ )?\w*room |kitchen |hall\w* |office |study )?(?:lights?|lamps?)" + _IN_ROOM +
+                     r"(?: (?:a|bit|little|some|much|even))* (brighter|darker|dimmer)" + _IN_ROOM +
+                     r"(?: (?:please|jarvis|now))* $")
+
+
+def _brightness(n):
+    m = _BRIGHT.match(n)
+    if not m:
+        return None
+    try:
+        lights = _lights_here(n, _devices())
+    except Exception:  # noqa: BLE001
+        return None
+    if not lights or len(lights) > 3:
+        return None                                # nobody knows which lamp: Claude asks
+    import jarvis_mcp
+    step = STEP_PCT if m.group(1) == "brighter" else -STEP_PCT
+    for d in lights:
+        res = jarvis_mcp._home("home_control", {"entity_id": d["eid"], "service": "turn_on",
+                                                "data": {"brightness_step_pct": step}})
+        if not res.startswith(("Done", "Sent")):
+            return None
+    _SWITCHED.update(devs=lights, service="turn_on", at=time.time())
+    what = " and ".join(d["name"] for d in lights)
+    return _say(f"{m.group(1).capitalize()}, {_sir()}.",
+                f"{what} {'are' if len(lights) > 1 else 'is'} {m.group(1)}, {_sir()}.")
 
 
 def _generic(n, devs):
@@ -1233,13 +1456,18 @@ EMERGENCY_HOOKS = {}     # the server sets deny (open cards) and cancel (running
 # their handlers, "stop everything" is the emergency stop above.
 STOP_TALK = re.compile(r"^ (?:(?:jarvis|ok|okay|hey|please|thanks|thank you|yes|no|so|well|oh) )*"
                        r"(?:stop(?: it| that| talking)?|halt|hold on|be (?:quiet|silent|still)|quiet|silence|"
-                       r"shut up|shush|shh+|psst|pst|hush|cancel|abort|enough|thats enough|never ?mind|its fine)"
+                       r"shut up|shush|shh+|psst|pst|hush|cancel|abort|enough|thats enough|never ?mind|its fine|"
+                       # "stop the output" went to Claude (2026-11-26) and he only stopped talking after it
+                       r"stop (?:the )?output|(?:end|cancel|abort) (?:the )?output|output (?:stop|off))"
                        r"(?: (?:jarvis|please|thanks|thank you|now|already|right now))* $")
 
 
 def _stop_talk(n):
-    """'Stop' / 'Be quiet' / 'Enough' alone: whatever Jarvis is saying anywhere ends, nothing is said."""
-    if not STOP_TALK.match(n):
+    """'Stop' / 'Be quiet' / 'Enough' alone: whatever Jarvis is saying anywhere ends, nothing is said.
+    Only the name ("Jarvis." — said a second time to stop a satellite that woke by mistake, 2026-11-26) does
+    the same, like the satellites' firmware does with a second wake word."""
+    import wake_learn
+    if not STOP_TALK.match(n) and not wake_learn.NAME_ONLY.match(n):
         return None
     import satellite_quiet
     stopped = satellite_quiet.hush("stop")
@@ -1279,6 +1507,11 @@ def _focus(n):
 def _daytime(n):
     import daytime
     return daytime.handle(n)
+
+
+def _golf_training(n):
+    import golf_training
+    return golf_training.handle(n)
 
 
 def _episodes(n):
@@ -1332,6 +1565,41 @@ def _extras(n):
     return None
 
 
+# "Noodling means music", "When I say noodling I mean music", "By bedside light I mean the reading lamp"
+_TEACH_LEAD = r"^ (?:(?:jarvis|hey|ok|okay|so|remember|note|listen|by the way|that)\s)*"
+_TEACH = [re.compile(_TEACH_LEAD + r"(?:when|whenever|if) i say (?P<h>.{2,30}?) (?:then )?i (?:always |actually )?mean "
+                             r"(?P<m>.{2,30}?) $"),
+          re.compile(_TEACH_LEAD + r"(?:by|with) (?P<h>.{2,30}?) i (?:always |actually )?mean (?P<m>.{2,30}?) $"),
+          re.compile(_TEACH_LEAD + r"(?P<h>\w+(?: \w+)?) means? (?:to me |for me |the same as |as much as |just |simply )*"
+                             r"(?P<m>\w+(?: \w+){0,2}?)(?: to me| for me)? $")]
+_FORGET_WORD = re.compile(r"^ (?:jarvis )?(?:please )?forget (?:please )?(?:that |about (?:the )?|the thing with (?:the word |the )?"
+                          r"|the word )?(?P<w>.{2,60}?)(?: again)? $")
+_NOT_HIS_WORD = ("my", "your", "his", "her", "our", "their", "the", "a", "an", "it", "that", "this", "which", "what",
+                 "who", "i", "you", "he", "she", "we", "they", "no", "yes")
+
+
+def _teach_word(n):
+    """He tells Jarvis his own word for something (2026-11-23: "that he learns bit by bit how I paraphrase
+    things"). Read from the words as said, not with the learned ones already replaced."""
+    raw = _norm(_raw() or "")
+    if "?" in (_raw() or "") or not re.search(r"\b(means?|forget)\b", raw):
+        return None
+    import learning
+    m = _FORGET_WORD.match(raw)
+    if m:
+        return learning.forget_word(m.group("w"))     # None unless one of his learned words is in it: Claude
+    for pat in _TEACH:
+        m = pat.match(raw)
+        if not m:
+            continue
+        heard, means = m.group("h").strip(), re.sub(r"^(?:the|a|an|my) ", "", m.group("m").strip())
+        if heard.split()[0] in _NOT_HIS_WORD:
+            return None                               # "My name means …", "That means no": no word of his
+        state, text = learning.teach_word(heard, means, how="said", example=_raw() or "")
+        return text if state in ("active", "known") else None
+    return None
+
+
 def _memory_weekly(n):
     import memory_weekly
     return memory_weekly.handle(n)
@@ -1342,14 +1610,14 @@ def _habits(n):
     return user_habits.handle(n)
 
 
-LOCAL_HANDLERS = [_emergency, _proactive, _choice, _stop_talk, _wake_false, _room_answer, _personality, _focus, _daytime, _tomorrow, _context, _tasks, _desktop, _routine, _timers, _memory_weekly, _extras, _lists, _pronounce,
-                  _outage, _pi_reports, _report, _data_flows, _selfcheck, _habits, _episodes, _wellbeing, _maintenance, _situation, _coach, _costs, _announce, _tv, _alerts,
-                  _unifi, _media, _pc, _commute, _parcels, _printer, _followup, _liked, _artist, _home_state, _climate, _home,
-                  _music, _time, _date, _sun, _weather, _solar, _nas, _pi]
+LOCAL_HANDLERS = [_emergency, _proactive, _choice, _stop_talk, _wake_false, _room_answer, _teach_word, _personality, _focus, _daytime, _tomorrow, _context, _tasks, _desktop, _routine, _timers, _memory_weekly, _extras, _lists, _pronounce,
+                  _outage, _pi_reports, _report, _data_flows, _selfcheck, _habits, _golf_training, _episodes, _wellbeing, _maintenance, _situation, _coach, _costs, _announce, _tv, _alerts,
+                  _unifi, _media, _pc, _commute, _parcels, _printer, _followup, _brightness, _liked, _artist, _home_state, _climate, _home,
+                  _music, _time, _date, _sun, _room_temp, _weather, _solar, _nas, _pi]
 
 
 def _local(text, handlers):
-    n = _norm(text)
+    n = _his_words(_norm(text))
     if text.rstrip().endswith("?") and not QUESTION.search(n):
         n = " is" + n                              # "Air purifier on?" is a question too
     saved, _RAW.text = _raw(), text
@@ -1412,7 +1680,14 @@ def route(message, ha_full=False):
     # topic, and it does not ask for the bigger model (only a search request does, above).
     if WEB_ALWAYS and "web" not in r["groups"]:
         r = dict(r, groups=r["groups"] + ["web"])
-    return r
+    return dict(r, groups=canonical_groups(r["groups"]))
+
+
+def canonical_groups(groups):
+    """One order per set of tool groups: the warm Claude processes are keyed by groups and system prompt,
+    and "episodes, proposals" after "proposals, episodes" started a second process (2026-11-26)."""
+    groups = list(dict.fromkeys(groups))
+    return (["memory"] if "memory" in groups else []) + sorted(g for g in groups if g != "memory")
 
 
 def forget_topic():

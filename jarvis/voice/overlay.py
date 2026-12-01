@@ -192,7 +192,7 @@ def _run_card(tk):
         last[0] = now
         root.after(50 if want else 300, frame)
 
-    button(104, "■ Stopp", "stop", "#ff6ba6")      # under the text column, the orb keeps the left
+    button(104, "■ Stop", "stop", "#ff6ba6")      # under the text column, the orb keeps the left
     button(174, "🎙 Mikro", "mic", "#5fe4ff")
     frame()
     root.mainloop()
