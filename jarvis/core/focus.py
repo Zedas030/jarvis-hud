@@ -12,10 +12,17 @@ is set, mentions a distraction once, and sums the session up at the end. 0 token
                held notices (the rest stays in the bell)
 
 state.json → focus: {since, until, held: [text], distract_s, warned, app}
+
+Home extras (02.12.2026): a session also blocks Netflix, Prime Video and Disney+ on the PC in Pi-hole —
+Jarvis starts HA's timer.focus with the session length and switches input_boolean.focus_mode (HA automation
+"Home extras: focus mode" does the blocking; the timer and the Pi lift it even if Jarvis is gone).
+JARVIS_FOCUS_PIHOLE=0 turns that off.
 """
 import datetime as dt
+import logging
 import os
 import re
+import threading
 import time
 
 import commands
@@ -57,14 +64,38 @@ def _music():
         return ""
 
 
+log = logging.getLogger("jarvis.focus")
+
+
+def _pihole(on, minutes=None):
+    """Streaming block on the PC through Home Assistant, in the background (HA away must not slow the answer)."""
+    if os.environ.get("JARVIS_FOCUS_PIHOLE", "1") == "0":
+        return
+
+    def go():
+        try:
+            import jarvis_mcp
+            if not jarvis_mcp.HA_TOKEN:
+                return
+            if on:
+                jarvis_mcp._ha("/api/services/timer/start",
+                               {"entity_id": "timer.focus", "duration": f"{minutes // 60:02d}:{minutes % 60:02d}:00"})
+            jarvis_mcp._ha(f"/api/services/input_boolean/turn_{'on' if on else 'off'}", {"entity_id": "input_boolean.focus_mode"})
+        except Exception as e:  # noqa: BLE001 — the session works without the block
+            log.warning("focus block in HA: %s", str(e)[:120])
+    threading.Thread(target=go, daemon=True, name="focus-pihole").start()
+
+
 def start(minutes=None, now=None):
     now = now or time.time()
     minutes = max(5, min(int(minutes or DEFAULT_MIN), 240))
     commands.update_state(lambda d: d.__setitem__("focus", dict(since=now, until=now + minutes * 60, held=[],
                                                                  distract_s=0, warned=False, app="")))
     music = _music()
+    _pihole(True, minutes)
     until = time.strftime("%H:%M", time.localtime(now + minutes * 60))
-    return f"Focus until {until}, Sir. I will hold back everything that does not have to ring. {music}".strip()
+    return (f"Focus until {until}, Sir. I will hold back everything that does not have to ring, "
+            f"and Netflix, Prime and Disney+ are blocked on the PC until then. {music}").strip()
 
 
 def summary(st, now=None):
@@ -85,6 +116,7 @@ def end(now=None):
     if not st.get("until"):
         return "No focus session is running, Sir."
     commands.update_state(lambda d: d.__setitem__("focus", {}))
+    _pihole(False)
     return "Focus ended. " + summary(st, now)
 
 
@@ -103,6 +135,7 @@ def step(now=None):
         return
     if now >= st["until"]:
         commands.update_state(lambda d: d.__setitem__("focus", {}))
+        _pihole(False)
         events.publish("say", "Sir, the focus time is up. " + summary(st, now), kind="focus", priority="critical")
         return
     title = _foreground()

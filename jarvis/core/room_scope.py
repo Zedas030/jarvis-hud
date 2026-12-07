@@ -43,7 +43,7 @@ CONTEXT_DEVICES = 8
 _DOMAINS = ("light", "switch", "fan", "climate", "media_player")
 _NOT_A_DEVICE = ("_internet_access", "_led", "_child_lock", "_auto_off", "_auto_shutdown", "_auto_update",
                  "_zone_", "_crossfade", "_loudness", "_tv_autoplay", "_grouping", "_display", "sonos_alarm")
-_KEEPS_ALIVE = re.compile(r"router|\bpc\b|raspi|\bpi\b|fridge|smart.?hub|\bnas\b|fritz", re.I)
+_KEEPS_ALIVE = re.compile(r"router|\bpc\b|raspi|\bpi\b|fridge|smart.?hub|\bnas\b|fritz|noah", re.I)   # noah: solar inverter socket (02.12.2026)
 _AREAS = {"at": 0.0, "map": {}, "names": {}}
 _SENSORS = {"at": 0.0, "busy": None}
 

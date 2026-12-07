@@ -356,6 +356,8 @@ def _nas(n):
         return None
     if not isinstance(s, dict) or s.get("error"):
         return None
+    if s.get("asleep"):
+        return f"The NAS is asleep to save power. The Pi wakes it at night for the backups, {_sir()}."
     ok = "all fine" if s.get("ok") else "at least one disk or volume reports a problem"
     used = f"{s.get('used_pct')} percent used ({s.get('used_tb')} of " \
            f"{s.get('total_tb')} terabytes)" if s.get("used_pct") is not None else ""
@@ -597,7 +599,7 @@ _CONFIG_WORDS = re.compile(r"child lock|automatic|display|update|shutdown|shuffl
                            r"do not disturb|mute|internet access|autoplay|crossfade|loudness|"
                            r"grouping", re.I)    # the last four: Sonos settings HA shows as switches
 _INDICATOR_LED = re.compile(r"\bled\b", re.I)
-PROTECTED_OFF = re.compile(r"router|\bpc\b|raspi|\bpi\b|fridge|smart hub|nas|fritz|wi-?fi|wlan", re.I)
+PROTECTED_OFF = re.compile(r"router|\bpc\b|raspi|\bpi\b|fridge|smart hub|nas|fritz|wi-?fi|wlan|noah", re.I)   # noah: solar inverter socket (02.12.2026)
 _DOMAIN_WORDS = {"light": "light", "lights": "light", "lamp": "light", "lamps": "light", "led": "light",
                  "socket": "switch", "plug": "switch", "outlet": "switch", "fan": "fan", "scene": "scene"}
 _FILLER = {"the", "a", "an", "in", "at", "on", "off", "of", "to", "up", "down", "please", "jarvis", "turn", "switch",
@@ -1514,6 +1516,12 @@ def _golf_training(n):
     return golf_training.handle(n)
 
 
+def _music_quiz(n):
+    # second in line: during a game a guess ("Drake", "stop", "skip") must not reach another handler
+    import music_quiz
+    return music_quiz.handle(n)
+
+
 def _episodes(n):
     import episodes
     return episodes.handle(n)
@@ -1610,7 +1618,7 @@ def _habits(n):
     return user_habits.handle(n)
 
 
-LOCAL_HANDLERS = [_emergency, _proactive, _choice, _stop_talk, _wake_false, _room_answer, _teach_word, _personality, _focus, _daytime, _tomorrow, _context, _tasks, _desktop, _routine, _timers, _memory_weekly, _extras, _lists, _pronounce,
+LOCAL_HANDLERS = [_emergency, _music_quiz, _proactive, _choice, _stop_talk, _wake_false, _room_answer, _teach_word, _personality, _focus, _daytime, _tomorrow, _context, _tasks, _desktop, _routine, _timers, _memory_weekly, _extras, _lists, _pronounce,
                   _outage, _pi_reports, _report, _data_flows, _selfcheck, _habits, _golf_training, _episodes, _wellbeing, _maintenance, _situation, _coach, _costs, _announce, _tv, _alerts,
                   _unifi, _media, _pc, _commute, _parcels, _printer, _followup, _brightness, _liked, _artist, _home_state, _climate, _home,
                   _music, _time, _date, _sun, _room_temp, _weather, _solar, _nas, _pi]

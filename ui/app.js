@@ -191,8 +191,8 @@ function renderSystems(d) {
   var row = function (state, name, detail) { rows.push([state, name, detail]); };
   if (p) row(p.error ? 'bad' : (p.up < p.containers || p.temp > 70 ? 'warn' : 'ok'), 'Raspberry Pi',
     p.error ? p.error : fmt(p.temp, 1) + ' °C · ' + p.up + '/' + p.containers + ' Container');
-  if (n) row(n.error ? 'bad' : (!n.ok || n.used_pct > 85 ? 'warn' : 'ok'), 'NAS',
-    n.error ? n.error : fmt(n.used_pct) + ' % used · ' + n.disks + ' disks ' + (n.ok ? 'healthy' : 'check'));
+  if (n) row(n.asleep ? 'ok' : n.error ? 'bad' : (!n.ok || n.used_pct > 85 ? 'warn' : 'ok'), 'NAS',
+    n.asleep ? 'asleep (saving power)' : n.error ? n.error : fmt(n.used_pct) + ' % used · ' + n.disks + ' disks ' + (n.ok ? 'healthy' : 'check'));
   if (h && !h.error) row(h.router.online ? 'ok' : 'bad', 'Router',
     h.router.online ? '↓ ' + fmt(h.router.down * 8 / 1000, 1) + ' · ↑ ' + fmt(h.router.up * 8 / 1000, 1) + ' Mbit/s' : 'offline');
   if (h) row(h.error ? 'bad' : 'ok', 'Home Assistant', h.error ? 'not reachable' : 'connected');

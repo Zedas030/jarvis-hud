@@ -30,7 +30,7 @@ _NOT_A_DEVICE = re.compile(
     r"_zone_|_crossfade|_loudness|_tv_autoplay|_grouping|_display|sonos_alarm|_do_not_disturb|"
     r"presence_detection|respeaker|esp32|home_assistant_voice|_snooze|_alarm_on|_mic_mute|_mute$|_sound|"
     r"_camera|_screen|wi_fi|this_device|spotify_|x1c_", re.I)
-_KEEPS_ALIVE = re.compile(r"router|\bpc\b|pc_|raspi|\bpi\b|fridge|smart.?hub|\bnas\b|fritz", re.I)
+_KEEPS_ALIVE = re.compile(r"router|\bpc\b|pc_|raspi|\bpi\b|fridge|smart.?hub|\bnas\b|fritz|noah", re.I)   # noah: solar inverter socket (02.12.2026)
 # sensors without a room that still name one (the climate sensor of a room)
 _PRINTER = re.compile(r"x1c_|print|ams_|_nozzle|bat\d|noah|fritz|cpu|inverter|0pvp", re.I)
 _STATE = {"idle": "ready", "heat": "heating", "auto": "automatic"}       # the rest of HA's states are plain English

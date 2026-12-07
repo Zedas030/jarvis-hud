@@ -19,6 +19,9 @@ Step kinds:
   ha    a Home Assistant service (light / switch / fan / media_player / scene only);
         "entity_id": "all" is allowed for lights and media players only
   wait  seconds to pause (max 30)
+  ha_say  read out a sensor: {"ha_say": "sensor.pv_morning_announcement"} says its state, with "attr": "text" that
+          attribute (sensors only, max 600 characters; unknown/unavailable says nothing)
+  ha    also input_boolean / script, but only the fixed home-extras entities in HA_EXTRA (02.12.2026)
 
 Spoken creation ("When I say good night, turn off all the lights and tell me the
 alarm") goes through the LLM, which writes the routine with routine_save.
@@ -34,7 +37,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]      # the repository (this f
 PATH = pathlib.Path(os.environ.get("JARVIS_ROUTINES", ROOT / "config" / "routines.json"))
 HA_DOMAINS = {"light", "switch", "fan", "media_player", "scene"}
 ALL_OK = {"light", "media_player"}     # "all" sockets would include router and fridge
-PROTECTED = re.compile(r"router|\bpc\b|raspi|\bpi\b|kuehlschrank|fridge|smart_?hub|nas", re.I)
+# Home extras (02.12.2026): these helpers/scripts may be switched by routines, nothing else of their domains
+HA_EXTRA = {"input_boolean.focus_mode", "input_boolean.vacation_mode", "input_boolean.advent_mode",
+            "script.christmas_lights", "input_boolean.fireside_evening"}     # fireside evening: 03.12.2026
+STEP_KINDS = {"say", "do", "tell", "ha", "wait", "ha_say"}
+PROTECTED = re.compile(r"router|\bpc\b|raspi|\bpi\b|kuehlschrank|fridge|smart_?hub|nas|noah", re.I)   # noah: solar inverter socket (02.12.2026)
 _FILLER = r"(?:jarvis|please|sir|hey|ok|okay)"
 _CACHE = {"mtime": None, "data": []}
 
@@ -132,14 +139,21 @@ def validate(steps):
     if not isinstance(steps, list) or not steps:
         return "steps must be a non-empty list."
     for s in steps:
-        if not isinstance(s, dict) or len({"say", "do", "tell", "ha", "wait"} & set(s)) != 1:
+        if not isinstance(s, dict) or len(STEP_KINDS & set(s)) != 1:
             return f"Invalid step: {s}"
         if "say" in s and not (isinstance(s["say"], str) and s["say"].strip() or isinstance(s["say"], list)
                                and s["say"] and all(isinstance(x, str) and x.strip() for x in s["say"])):
             return f"say must be a text or a list of texts: {s}"
+        if "ha_say" in s:
+            if not re.fullmatch(r"sensor\.[\w]+", str(s["ha_say"])):
+                return f"ha_say reads out sensors only: {s}"
+            if "attr" in s and not re.fullmatch(r"[\w]+", str(s["attr"])):
+                return f"attr must be an attribute name: {s}"
         if "ha" in s:
             dom, _, svc = str(s["ha"]).partition(".")
             eid = str(s.get("entity_id") or "")
+            if eid in HA_EXTRA and svc in ("turn_on", "turn_off", "toggle") and dom == eid.partition(".")[0]:
+                continue
             if dom not in HA_DOMAINS or not svc.replace("_", "").isalnum():
                 return f"Not allowed: {s['ha']} (only {', '.join(sorted(HA_DOMAINS))})."
             if eid == "all" and dom not in ALL_OK:
@@ -185,6 +199,14 @@ def run(routine, local):
                 spoken.append(_pick(s["say"], f"{routine.get('name')}:{i}"))
             elif "wait" in s:
                 time.sleep(max(0, min(float(s["wait"]), 30)))
+            elif "ha_say" in s:
+                if validate([s]):
+                    failed.append(str(s["ha_say"]))
+                else:
+                    import watchers
+                    text = watchers._ha_text(s["ha_say"], s.get("attr"))
+                    if text:
+                        spoken.append(text[:600])
             elif "ha" in s:
                 if validate([s]):
                     failed.append(s["ha"])
@@ -198,7 +220,7 @@ def run(routine, local):
                 elif "tell" in s:
                     spoken.append(reply)
         except Exception:  # noqa: BLE001 — one dead device must not stop the rest
-            failed.append(str(s.get("ha") or s.get("do") or s.get("tell")))
+            failed.append(str(s.get("ha") or s.get("ha_say") or s.get("do") or s.get("tell")))
     if failed:
         spoken.append("Did not work: " + ", ".join(failed) + ".")
     return " ".join(spoken) or f"{routine.get('name', 'Routine')} done, Sir."
@@ -236,6 +258,8 @@ def explain(routine, names=None):
             steps.append(f"I say “{s['say']}”")
         elif "wait" in s:
             steps.append(f"I wait {s['wait']} seconds")
+        elif "ha_say" in s:
+            steps.append(f"I read out {names.get(s['ha_say'], s['ha_say'])}")
         elif "ha" in s:
             dom, _, svc = str(s["ha"]).partition(".")
             what = ("all the lights" if s.get("entity_id") == "all" and dom == "light" else

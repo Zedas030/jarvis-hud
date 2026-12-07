@@ -172,11 +172,71 @@ class Liked(unittest.TestCase):
                              "Your liked songs are now playing in the Living room.")
         play.assert_called_once_with("spotify:user:u1:collection", "d1")
 
-    def test_room_speaker_missing(self):
-        with mock.patch.object(spotify, "play_context") as play:
+    def test_unlisted_sonos_gets_the_liked_songs_as_its_own_queue(self):
+        """2026-12-03: Spotify never lists a Sonos — the liked songs go onto it through Home Assistant."""
+        tracks = ["spotify:track:" + c * 22 for c in "ab"]
+        with mock.patch.object(spotify, "play_context") as play,                 mock.patch.object(spotify, "playback", return_value=None),                 mock.patch.object(jarvis_mcp, "_ha_liked_tracks", return_value=tracks),                 mock.patch.object(jarvis_mcp, "_sonos_start", return_value=True) as start:
             text = jarvis_mcp._music({"action": "liked", "room": "Bedroom"})
+        self.assertEqual(text, "Your liked songs are now playing in the Bedroom.")
+        start.assert_called_once_with("media_player.bedroom", tracks, shuffle=True)
+        play.assert_not_called()
+
+    def test_active_sonos_takes_the_liked_songs_through_spotify(self):
+        """While a Sonos plays via Spotify Connect, Spotify reports it as the active device: that one is used."""
+        with mock.patch.object(spotify, "_api", return_value=(200, {"id": "u1"})),                 mock.patch.object(spotify, "playback", return_value={"device_id": "son", "device_name": "Bedroom"}),                 mock.patch.object(spotify, "play_context", return_value=True) as play:
+            text = jarvis_mcp._music({"action": "liked", "room": "Bedroom"})
+        self.assertEqual(text, "Your liked songs are now playing in the Bedroom.")
+        play.assert_called_once_with("spotify:user:u1:collection", "son")
+
+    def test_room_without_any_speaker_for_spotify(self):
+        with mock.patch.object(spotify, "play_context") as play,                 mock.patch.object(spotify, "devices", return_value=[]):
+            text = jarvis_mcp._music({"action": "liked", "room": "Living room"})
         self.assertIn("cannot be reached", text)
         play.assert_not_called()
+
+
+class SonosGroupMove(unittest.TestCase):
+    """2026-12-03: music between two Sonos moves as a Sonos group (join the new one, the old one leaves)."""
+    PROF2 = {"speakers": {"Living room": {"player": "media_player.living_room", "spotify": "Living room"},
+                          "Bedroom": {"player": "media_player.bedroom"}}}
+
+    def setUp(self):
+        self.calls, self.st = [], {"media_player.bedroom": {"state": "playing", "attributes": {
+            "media_content_id": "x-sonos-vli:RINCON_1:2,spotify:abc", "group_members": ["media_player.bedroom"]}},
+            "media_player.living_room": {"state": "idle", "attributes": {"group_members": ["media_player.living_room"]}}}
+        self.patches = [mock.patch("jarvis_profile.ha", side_effect=lambda k, d=None: self.PROF2.get(k, d)),
+                        mock.patch.object(spotify, "configured", return_value=True),
+                        mock.patch.object(jarvis_mcp.time, "sleep"),
+                        mock.patch("whereabouts.room", return_value="Bedroom"),
+                        mock.patch.object(jarvis_mcp, "_ha", side_effect=self.ha)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def ha(self, path, body=None):
+        self.calls.append((path, body))
+        if path.startswith("/api/states/"):
+            return self.st[path.rsplit("/", 1)[1]]
+        if path.endswith("/join"):
+            self.st["media_player.bedroom"]["attributes"]["group_members"] += body["group_members"]
+            self.st["media_player.living_room"]["state"] = "playing"
+        return None
+
+    def test_bedroom_music_joins_the_living_room(self):
+        with mock.patch.object(spotify, "transfer") as t:
+            self.assertEqual(jarvis_mcp._music_room("Living room"), "The music is now playing in the Living room.")
+        t.assert_not_called()
+        services = [c for c in self.calls if c[0].startswith("/api/services/")]
+        self.assertEqual(services, [
+            ("/api/services/media_player/join", {"entity_id": "media_player.bedroom", "group_members": ["media_player.living_room"]}),
+            ("/api/services/media_player/unjoin", {"entity_id": "media_player.bedroom"})])
+
+    def test_announcement_is_no_music(self):
+        self.st["media_player.bedroom"]["attributes"]["media_content_id"] = "http://x/sonos/live/" + "a" * 32 + ".mp3"
+        self.assertEqual(jarvis_mcp._sonos_playing(exclude="media_player.living_room"), "")
 
 
 class LikedSoundbarFirst(unittest.TestCase):

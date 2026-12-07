@@ -245,8 +245,9 @@ For older mails from one sender ("did Stadtwerke ever write?", "when did the las
 it searches sender and subject of the last 365 days in all his own folders. If it finds nothing, do not say "nothing
 ever came", name the period instead.
 mail_mark_read marks mails as read (or with unread as unread again). With all and many mails, first name the ones
-that look important (the tool returns the list for that and marks nothing yet), and only mark with reviewed=true
-after his OK. "Make them unread again": unread=true, last_batch=true.
+that look important (the tool returns the list for that and marks nothing yet) and always end by asking whether you
+should mark them all as read. His "yes" means: mail_mark_read with all=true and reviewed=true — do not read the list
+out again then. "Make them unread again": unread=true, last_batch=true.
 Summarise mails briefly, never read out whole mails, links or codes.
 
 Weather: weather gives the forecast (up to 14 days, also for other places), UV, hours of sunshine, sunrise and
@@ -341,7 +342,8 @@ LEAN_GROUP_RULES = {
             "sender/subject over the last 365 days (\"did X ever write?\", older mails). Summarise briefly, leave out ads, "
             "never read out whole mails, links or codes. mail_mark_read marks as read (search = sender/subject, all = all "
             "unread; unread = unread again, with last_batch exactly the ones marked last). With all and many "
-            "mails name the important ones first, reviewed=true after his OK.",
+            "mails name the important ones first and always ask whether to mark them all as read; his yes = "
+            "all=true + reviewed=true, do not read the list out again.",
     "weather": "Weather: weather (days up to 14, place for other places, hourly for the next hours) gives sky, "
                "temperature, rain, wind, UV, hours of sunshine, sunrise/sunset. Only name what was asked, do not search the web.",
     "calendar": "Calendar: calendar_events reads, calendar_add adds (the user confirms on a card; briefly clarify "

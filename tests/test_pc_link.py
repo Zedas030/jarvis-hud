@@ -216,6 +216,14 @@ class PcOff(unittest.TestCase):
         finally:
             pc.volume, pc.set_volume, pc.lock = saved
 
+    def test_media_keys_say_so(self):
+        # 2026-12-01: `pc` was only imported inside _music, so play/pause with the PC off ended in a NameError
+        import jarvis_mcp
+        import pc
+        for action in ("play_pause", "mute", "next"):
+            self.assertIn(pc.PC_OFF, jarvis_mcp._keys_off(action))
+        self.assertIn("No music", jarvis_mcp._keys_off("volume_up"))
+
     def test_window_command_offline(self):
         import desktop
         self.assertEqual(desktop._plan_offline("spotify to the right"), desktop.PC_OFF)

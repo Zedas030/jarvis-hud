@@ -140,6 +140,7 @@ def _session():
             "jarvis_alert",              # alarms HA forwards for Jarvis (Uptime Kuma's webhook, kuma_alerts.py)
             "jarvis_music_sonos",        # "Music follows me" moved a song onto the bedroom Sonos: add the rest of the queue
             "jarvis_music_living_room",  # ... and brought it back onto the living-room soundbar: put the playlist back on
+            "jarvis_announcement",      # Home extras (02.12.2026): advent calendar, Wrapped, PV sentence (watchers.ANNOUNCEMENTS)
             "jarvis_appliance_done",     # a washing machine or dishwasher finished (HA automation "Jarvis: report appliance done")
         ]
         sub_ids = {}
@@ -198,6 +199,12 @@ def _session():
                     watchers.appliance_done((msg.get("event") or {}).get("data") or {})
                 except Exception as e:  # noqa: BLE001 — never let it break the live view
                     log.warning("appliance_done: %s", str(e)[:120])
+            elif msg.get("type") == "event" and (msg.get("event") or {}).get("event_type") == "jarvis_announcement":
+                try:
+                    import watchers
+                    watchers.announcement((msg.get("event") or {}).get("data") or {})
+                except Exception as e:  # noqa: BLE001 — never let it break the live view
+                    log.warning("announcement: %s", str(e)[:120])
             elif msg.get("type") == "event":
                 data = (msg.get("event") or {}).get("data") or {}
                 _satellite(data)

@@ -28,7 +28,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]      # the repository (this file: jarvis/<group>/)
 PATH = pathlib.Path(os.environ.get("JARVIS_LEARNED", ROOT / "config" / "learned.json"))
-USAGE = ROOT / "logs" / "usage.jsonl"
+USAGE = pathlib.Path(os.environ.get("JARVIS_USAGE_LOG", ROOT / "logs" / "usage.jsonl"))
 _CACHE = {"mtime": None, "data": {}}
 _SWITCH_WORDS = {"on", "off", "turn", "switch", "power", "shut", "set", "make", "please", "jarvis", "sir", "the",
                  "a", "an", "in", "at", "of", "can", "could", "you", "and", "now", "also", "too", "again", "my",

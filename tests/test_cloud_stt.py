@@ -116,6 +116,27 @@ class CloudStt2611(_Groq):
         self.assertIn("Air purifier", p)
         self.assertNotIn("Telenot", p)
 
+    def test_prompt_recited_on_noise_is_dropped(self):
+        # 2026-12-05: large-v3 answered pure room noise with the prompt's name tail
+        names = ["Living room", "Gaming", "Govee", "Groove", "Bath LED", "Bath light", "Living room light"]
+        with mock.patch("voice_stt.home_names", return_value=names):
+            cue = voice._cloud_prompt("")
+        for noise in ("Living room, Gaming, Groove, Groove, Bath LED, Bath LED, Bath light, Living room light.",
+                      "Living room, Gaming, Grove, Groove, Bath LED, Groove.",
+                      "Lights on, TV on, music off, turn the TV on in the bedroom."):
+            self.assertTrue(voice._prompt_echo(noise, cue), noise)
+        for real in ("Lights on.", "Living room light off.", "Living room, heating off.", "Lights on, music off, TV on.",
+                     "Living room light and bath light off.", "Living room heating off, bedroom heating on."):
+            self.assertFalse(voice._prompt_echo(real, cue), real)
+
+        def fake(req, timeout=0):
+            return Answer(json.dumps({"text": "Living room, Gaming, Groove, Bath LED, Bath light."}).encode())
+        with mock.patch("voice_stt.home_names", return_value=names), mock.patch("urllib.request.urlopen", fake):
+            self.assertEqual(voice.whisper_run(PCM, 5, True, "x", True), "")
+
+    def test_large_v3_is_the_default_model(self):
+        self.assertEqual(voice.GROQ_STT_MODEL, os.environ.get("WHISPER_GROQ_MODEL", "whisper-large-v3"))
+
     def test_rate_limit_pauses_as_long_as_groq_says(self):
         import urllib.error
         err = urllib.error.HTTPError(voice.GROQ_STT_URL, 429, "Too Many Requests", {"retry-after": "12"}, None)

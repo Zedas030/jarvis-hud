@@ -112,6 +112,31 @@ class MarkAll(unittest.TestCase):
         self.assertTrue(out.startswith("20 mails marked as unread"), out)
         self.assertFalse(any(m["seen"] for m in box.mails.values()))
 
+    def test_the_list_ends_with_the_question(self):
+        out = run(Box(20), jarvis_mcp._mail_mark, {"all": True})
+        self.assertIn("Shall I mark all 20 as read?", out)
+
+    def test_yes_marks_even_without_reviewed(self):
+        # 2026-12-03: after "yes" the model called all=true again without reviewed — eight times the list
+        box = Box(20)
+        self.assertTrue(run(box, jarvis_mcp._mail_mark, {"all": True}).startswith("NOTHING marked"))
+        out = run(box, jarvis_mcp._mail_mark, {"all": True})
+        self.assertTrue(out.startswith("20 mails marked as read"), out[:80])
+        self.assertTrue(all(m["seen"] for m in box.mails.values()))
+        # done: a new pile later starts with the list again
+        box2 = Box(20)
+        self.assertTrue(run(box2, jarvis_mcp._mail_mark, {"all": True}).startswith("NOTHING marked"))
+
+    def test_an_old_list_does_not_count_as_yes(self):
+        box = Box(20)
+        run(box, jarvis_mcp._mail_mark, {"all": True})
+        with mock.patch.object(jarvis_mcp.time, "time", return_value=time.time() + 16 * 60):
+            self.assertTrue(run(box, jarvis_mcp._mail_mark, {"all": True}).startswith("NOTHING marked"))
+        self.assertEqual(box.stored, [])
+
+    def setUp(self):
+        jarvis_mcp._mail_review_note(None)
+
     def test_few_or_by_sender_need_no_review(self):
         box = Box(5)
         self.assertTrue(run(box, jarvis_mcp._mail_mark, {"all": True}).startswith("5 mails marked as read"))

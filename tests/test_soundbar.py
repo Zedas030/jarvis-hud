@@ -456,7 +456,9 @@ class RoomPicksTheBar(Base):
             self.assertEqual(whereabouts.speaker("Living room"), "notify.alexa_media_echo")
 
     def test_outputs_and_label(self):
-        self.assertIn({"id": soundbar.ID, "label": "Soundbar Living room"}, soundbar.outputs())
+        # the real .env names the room since 2026-12-03 ("TV"); a test that loaded it first must not matter
+        with mock.patch.object(soundbar, "ROOM", "Living room"):
+            self.assertIn({"id": soundbar.ID, "label": "Soundbar Living room"}, soundbar.outputs())
 
 
 if __name__ == "__main__":
