@@ -864,10 +864,54 @@ def _in(room):
     return "in the " + room
 
 
+CLIMATE_NIGHT_FLAG = os.environ.get("JARVIS_CLIMATE_NIGHT_FLAG", "input_boolean.jarvis_heating_night_on")
+CLIMATE_NIGHT_ROOM = "Bedroom"
+_NIGHT_KEEP = re.compile(r"\b(leave\b.*\bon|keep\b.*\b(?:on|running)|stays? on|running all night|"
+                         r"(?:do not|don ?t|dont) (?:switch|turn)\b.*\boff|not (?:switch|turn)\w* off)\b")
+_NIGHT_NORMAL = re.compile(r"\b(off|normal|as usual|usual)\b")
+
+
+def _climate_night(n):
+    """"Leave the heating on tonight": the HA rule "heating follows me" switches the bedroom off when the
+    user lies in bed and at 1 o'clock; this flag skips both for one night (HA drops it at 10 o'clock).
+    Asked for on 2026-12-08 after Jarvis could only answer that he cannot set up a schedule."""
+    if not re.search(r"\bnight\w*|\btonight\b|\bovernight\b", n) or not re.search(r"heat\w*", n):
+        return None
+    keep = _NIGHT_KEEP.search(n)
+    if not keep and not _NIGHT_NORMAL.search(n):
+        return None
+    import jarvis_mcp
+    try:
+        jarvis_mcp._ha(f"/api/services/input_boolean/turn_{'on' if keep else 'off'}",
+                       {"entity_id": CLIMATE_NIGHT_FLAG})
+    except Exception as e:  # noqa: BLE001
+        return f"Home Assistant did not accept the switch, {_sir()}: {e}"
+    if not keep:
+        return (f"Very well, {_sir()}, tonight the normal rule applies again: "
+                f"the bedroom switches off as soon as you are in bed, at 1 o'clock at the latest.")
+    try:
+        import jarvis_profile
+        entities = jarvis_profile._load_home().get("climate_groups", {}).get(CLIMATE_NIGHT_ROOM, [])
+    except Exception:  # noqa: BLE001
+        entities = []
+    started = []
+    for eid in entities:                           # off now: on, so there is something to keep
+        if (jarvis_mcp._ha(f"/api/states/{eid}") or {}).get("state") == "off":
+            res = jarvis_mcp._home("home_control", {"entity_id": eid, "service": "set_hvac_mode",
+                                                    "data": {"hvac_mode": "heat"}})
+            started.append(bool(res and res.startswith("Done")))
+    now = "I have switched it on; it" if started and all(started) else "It"
+    return (f"Very well, {_sir()}, the heating {_in(CLIMATE_NIGHT_ROOM.lower())} stays on tonight. {now} switches "
+            f"off neither in bed nor at 1 o'clock. From 10 tomorrow morning the normal rule applies again.")
+
+
 def _climate(n, room=None):
     """Handle clear room-thermostat commands locally so the read-only HA MCP is never used for them."""
     if QUESTION.search(n) or not re.search(r"heat\w*|thermostat|temperature|warm|degree|colder|cooler", n):
         return None
+    night = _climate_night(n)
+    if night:
+        return night
     raw = _raw()
     temperature = re.search(r"\bto\s+(\d{1,2}(?:[.,]\d)?)\b|(\d{1,2}(?:[.,]\d)?)\s*(?:°\s*C|degrees?)\b", raw, re.I)
     off = re.search(r"\boff\b", n)
